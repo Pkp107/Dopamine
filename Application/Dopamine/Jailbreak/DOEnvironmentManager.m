@@ -770,9 +770,19 @@ extern char **environ;
     return YES;
 }
 
+- (BOOL)usingTerminusExploit
+{
+    NSString *identifier = [DOExploitManager sharedManager].selectedKernelExploit.identifier;
+    return [identifier hasPrefix:@"com.parth.terminus"];
+}
+
 - (BOOL)isPPLBypassRequired
 {
-    return [self isArm64e];
+    if (![self isArm64e]) return NO;
+    // Terminus writes kernel data through its ANE carrier and never writes
+    // PPL/SPTM protected page tables, so no PPL bypass applies.
+    if ([self usingTerminusExploit]) return NO;
+    return YES;
 }
 
 - (BOOL)isSupported

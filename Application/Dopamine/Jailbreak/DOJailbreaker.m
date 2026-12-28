@@ -66,6 +66,12 @@ typedef NS_ENUM(NSInteger, JBErrorCode) {
 
 @implementation DOJailbreaker
 
+- (BOOL)usingTerminusExploit
+{
+    DOExploit *kernelExploit = [DOExploitManager sharedManager].selectedKernelExploit;
+    return [kernelExploit.identifier hasPrefix:@"com.parth.terminus"];
+}
+
 - (NSError *)gatherSystemInformation
 {
     NSString *kernelPath = [[DOEnvironmentManager sharedManager] accessibleKernelPath];
@@ -229,6 +235,11 @@ typedef NS_ENUM(NSInteger, JBErrorCode) {
 
 - (NSError *)buildPhysRWPrimitive
 {
+    if ([self usingTerminusExploit]) {
+        // Terminus keeps its own kread/kwrite carrier as gPrimitives; there is no
+        // page-table (physrw) transfer on SPTM devices.
+        return nil;
+    }
     int r = -1;
     if (device_supports_physrw_pte()) {
         r = libjailbreak_physrw_pte_init(false, 0);
@@ -244,6 +255,10 @@ typedef NS_ENUM(NSInteger, JBErrorCode) {
 
 - (NSError *)cleanUpExploits
 {
+    if ([self usingTerminusExploit]) {
+        // Keep the Terminus carrier (and its IOSurface kalloc helpers) alive.
+        return nil;
+    }
     int r = [[DOExploitManager sharedManager] cleanUpExploits];
     if (r != 0) return [NSError errorWithDomain:JBErrorDomain code:JBErrorCodeFailedCleanup userInfo:@{NSLocalizedDescriptionKey:[NSString stringWithFormat:@"Failed to cleanup exploits: %d", r]}];
     IOSurface_map_cleanup();
@@ -721,6 +736,13 @@ void *boomerang_server(struct boomerang_info *info)
 - (void)finalize
 {
     [[DOUIManager sharedInstance] sendLog:DOLocalizedString(@"Rebooting Userspace") debug:NO];
+    if ([self usingTerminusExploit]) {
+        // Restore the carrier's kernel queue before the app dies.
+        // NOTE: handing primitives to launchd after a userspace reboot is not
+        // implemented yet on Terminus; this keeps the reboot panic-free.
+        void (*shutdownFn)(void) = (void (*)(void))dlsym(RTLD_DEFAULT, "terminus_krw_shutdown");
+        if (shutdownFn) shutdownFn();
+    }
     [[DOEnvironmentManager sharedManager] rebootUserspace];
 }
 
