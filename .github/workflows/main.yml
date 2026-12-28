@@ -92,6 +92,11 @@ jobs:
             cd Application/Dopamine/Resources
             ./download_bootstraps.sh
 
+      - name: Build Terminus framework
+        run: |
+          set -x
+          OUT_DIR="$GITHUB_WORKSPACE/Application" bash Terminus/build.sh
+
       - name: Build
         run: |
           set -x
