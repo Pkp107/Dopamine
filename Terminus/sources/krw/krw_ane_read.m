@@ -6,10 +6,14 @@
 
 static const NSUInteger kHostVMInfo64PrimeCalls = 16;
 
-_Static_assert(sizeof(vm_statistics64_data_t) == 0x1a0,
-               "24B156 HOST_VM_INFO64 layout changed");
-_Static_assert(HOST_VM_INFO64_COUNT == 0x68,
-               "24B156 HOST_VM_INFO64 count changed");
+// The iOS 27 host_statistics64 layout is 104 32-bit words (0x1a0 bytes).
+// The SDK used for a build may predate that layout; the buffer is opaque to
+// this code, so use the on-device size instead of the SDK's struct.
+#undef HOST_VM_INFO64_COUNT
+#define HOST_VM_INFO64_COUNT ((mach_msg_type_number_t)0x68)
+typedef struct { uint32_t words[0x68]; } TerminusVMStatistics64;
+_Static_assert(sizeof(TerminusVMStatistics64) == 0x1a0,
+               "host_statistics64 buffer must be 0x1a0 bytes");
 
 static BOOL UsesComposedExactWrite(const KRWTarget *target) {
     return target && target->transientZeroWrite;
@@ -24,7 +28,7 @@ static NSData *HostVMInfo64Copy(NSUInteger calls,
                                 kern_return_t *lastReturn,
                                 mach_msg_type_number_t *lastCount) {
     if (calls == 0) calls = 1;
-    vm_statistics64_data_t stats = {0};
+    TerminusVMStatistics64 stats = {0};
     kern_return_t result = KERN_FAILURE;
     mach_msg_type_number_t count = 0;
     for (NSUInteger index = 0; index < calls; ++index) {
