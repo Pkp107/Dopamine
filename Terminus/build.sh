@@ -101,7 +101,7 @@ for ARCH in "${ARCHS[@]}"; do
 
   slice="$FW/Terminus.$ARCH"
   echo "  LD  Terminus.framework/Terminus ($ARCH)"
-  "$CC" -target "$TARGET" -isysroot "$SDK" "${LINKER_FLAGS[@]}" \
+  "$CC" -target "$TARGET" -isysroot "$SDK" ${LINKER_FLAGS[@]+"${LINKER_FLAGS[@]}"} \
     -dynamiclib -install_name "@rpath/Terminus.framework/Terminus" \
     -o "$slice" "${OBJS[@]}" \
     -framework Foundation -lcompression -lz -undefined dynamic_lookup
