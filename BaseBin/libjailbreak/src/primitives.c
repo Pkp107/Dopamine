@@ -5,6 +5,7 @@
 #include "pte.h"
 #include "util.h"
 #include <errno.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/sysctl.h>
 
@@ -12,6 +13,18 @@ struct kernel_primitives gPrimitives = { 0 };
 
 jb_phys_write_install_t gJBTerminusInstallPhysWrite = NULL;
 jb_terminus_log_t gJBTerminusLogLine = NULL;
+int gJBTerminusTraceWrites = 0;
+
+static void JBWriteTrace(uint64_t kaddr, size_t size, int result)
+{
+    static unsigned traced = 0;
+    if (!gJBTerminusTraceWrites || !gJBTerminusLogLine || traced >= 400) return;
+    if (size > 0x4000) size = 0x4000;
+    char line[160];
+    snprintf(line, sizeof(line), "write %#llx size %zu -> %d", kaddr, size, result);
+    gJBTerminusLogLine(line);
+    traced++;
+}
 
 // Wrappers physical <-> virtual
 
@@ -120,13 +133,15 @@ int kreadbuf(uint64_t kaddr, void* output, size_t size)
 
 int kwritebuf(uint64_t kaddr, const void* input, size_t size)
 {
+	int result = -1;
 	if (gPrimitives.kwritebuf) {
-		return gPrimitives.kwritebuf(kaddr, input, size);
+		result = gPrimitives.kwritebuf(kaddr, input, size);
 	}
 	else if (gPrimitives.physwritebuf && gPrimitives.vtophys) {
-		return _kwritebuf_phys(kaddr, input, size);
+		result = _kwritebuf_phys(kaddr, input, size);
 	}
-	return -1;
+	JBWriteTrace(kaddr, size, result);
+	return result;
 }
 
 int physreadbuf(uint64_t physaddr, void* output, size_t size)

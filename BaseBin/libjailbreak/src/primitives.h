@@ -69,6 +69,9 @@ extern jb_phys_write_install_t gJBTerminusInstallPhysWrite;
 // Persisted logger published by the Terminus framework at exploit_init time.
 typedef void (*jb_terminus_log_t)(const char *line);
 extern jb_terminus_log_t gJBTerminusLogLine;
+// Set once the Terminus aperture write route is installed; traces the first
+// few hundred logical kernel writes into the persisted log.
+extern int gJBTerminusTraceWrites;
 
 int kmap(uint64_t pa, uint64_t size, void **uaddr);
 int kalloc_with_options(uint64_t *addr, uint64_t size, kalloc_options options);
