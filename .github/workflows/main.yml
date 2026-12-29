@@ -82,10 +82,6 @@ jobs:
           echo "ctimestamp=${TS}" >> $GITHUB_ENV
           echo "shorthash=${SHASH}" >> $GITHUB_ENV
 
-      - name: Install libarchive
-        run: |
-          brew install libarchive
-
       - name: Download Bootstraps
         run: |
             set -x
@@ -96,7 +92,7 @@ jobs:
         run: |
           set -x
           python3 -m pip install --quiet remotezip
-          python3 Terminus/fetch_kernelcache.py "Application/kernelcache.iPhone17,5-24A437"
+          python3 Terminus/fetch_kernelcache.py "Application/kernelcache"
 
       - name: Build Terminus framework
         run: |
