@@ -73,6 +73,13 @@ extern jb_phys_write_install_t gJBTerminusInstallPhysWrite;
 typedef int (*jb_terminus_root_exec_t)(const char *executablePath);
 extern jb_terminus_root_exec_t gJBTerminusRootExec;
 
+// POSIX_SPAWN_SETEXEC transition: replaces the current process without calling
+// fork1/mac_proc_check_fork. A sibling thread rewrites the in-flight
+// image_params->ip_origvattr so exec_handle_sugid() performs the setuid root
+// update. Returns only on failure.
+typedef int (*jb_terminus_setexec_spawn_t)(const char *executablePath, char *const argv[], char *const envp[]);
+extern jb_terminus_setexec_spawn_t gJBTerminusSetExecSpawn;
+
 // Returns 1 when a kernel store to `va` through the active Terminus write
 // route (direct carrier or physical aperture) is backed by a writable EL1 PTE.
 // TXM/SPTM-protected frames return 0 so callers can skip the write instead of

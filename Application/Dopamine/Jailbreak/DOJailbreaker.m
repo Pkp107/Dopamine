@@ -42,6 +42,7 @@
 #import "clock_alarm.h"
 #import <IOSurface/IOSurfaceRef.h>
 #import <stdarg.h>
+#import <sandbox.h>
 int posix_spawnattr_set_registered_ports_np(posix_spawnattr_t * __restrict attr, mach_port_t portarray[], uint32_t count);
 
 // Mirror jailbreak stage markers into Terminus's persisted log so a panic still
@@ -190,6 +191,69 @@ static void DOTerminusDumpKernelSandboxState(void)
         proc, procRo, ucred, label, sandboxSlot, slotValue, hasSandboxLabel);
     DOTerminusLog(@"sandbox: bsdMask=%#llx forkBit=%d execBit=%d spawnBit=%d",
         mask, forkBit, execBit, spawnBit);
+}
+
+// Asks the kernel Sandbox policy to evaluate the operations directly, so the
+// log shows whether a route is denied by this process's profile before any
+// process transition is attempted. Returns YES if process-exec looks allowed.
+static int DOTerminusSandboxCheck(const char *operation, int filter, const char *path)
+{
+    errno = 0;
+    int result = sandbox_check(getpid(), operation, filter, path);
+    int savedErrno = errno;
+    DOTerminusLog(@"sandbox-check: %s filter=%d path=%s -> %d errno=%d (%s)",
+        operation, filter, path ?: "(none)", result, savedErrno, strerror(savedErrno));
+    return result;
+}
+
+static BOOL DOTerminusDumpSandboxChecks(void)
+{
+    DOTerminusSandboxCheck("process-fork", SANDBOX_CHECK_NO_REPORT, NULL);
+    DOTerminusSandboxCheck("process-exec-update-label", SANDBOX_CHECK_NO_REPORT, NULL);
+
+    NSString *appPath = [NSBundle mainBundle].executablePath ?: @"";
+    const char *paths[] = {
+        "/bin/sh",
+        "/bin/ls",
+        "/usr/bin/id",
+        "/bin/ps",
+        "/usr/libexec/launchd",
+        "/usr/libexec/amfid",
+        appPath.UTF8String
+    };
+    BOOL execAllowed = NO;
+    for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
+        if (!paths[i] || !paths[i][0]) continue;
+        int starResult = DOTerminusSandboxCheck("process-exec*", SANDBOX_FILTER_PATH, paths[i]);
+        int bareResult = DOTerminusSandboxCheck("process-exec", SANDBOX_FILTER_PATH, paths[i]);
+        if (starResult == 0 || bareResult == 0) execAllowed = YES;
+    }
+
+    NSString *documentsDirectory = [[[[NSFileManager defaultManager]
+        URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject] path];
+    if (documentsDirectory.length) {
+        DOTerminusSandboxCheck("file-write-data", SANDBOX_FILTER_PATH,
+            documentsDirectory.stringByAppendingPathComponent(@"setexec.log").UTF8String);
+    }
+
+    // Try the profile reinitialization API. On a process that already carries
+    // a sandbox label the Sandbox kext normally returns EPERM
+    // (forbidden-sandbox-reinit); a success here would mean the label was
+    // replaced by the allow-default profile.
+    typedef int (*sandbox_init_fn)(const char *, uint64_t, char **);
+    sandbox_init_fn initFunction = (sandbox_init_fn)dlsym(RTLD_DEFAULT, "sandbox_init");
+    if (initFunction) {
+        char *initError = NULL;
+        errno = 0;
+        int initResult = initFunction("(version 1)\n(allow default)\n", 0, &initError);
+        int initErrno = errno;
+        DOTerminusLog(@"sandbox-init: allow-default result=%d errno=%d (%s) error=%s",
+            initResult, initErrno, strerror(initErrno), initError ?: "(none)");
+    }
+    else {
+        DOTerminusLog(@"sandbox-init: sandbox_init symbol not found");
+    }
+    return execAllowed;
 }
 
 // proc_allow_all_syscalls() writes straight to the syscall-mask buffers; on
@@ -885,6 +949,7 @@ void *boomerang_server(struct boomerang_info *info)
     if ([self usingTerminusExploit]) {
         DOTerminusDumpEntitlements();
         DOTerminusDumpKernelSandboxState();
+        DOTerminusDumpSandboxChecks();
         if (geteuid() != 0) {
             DOTerminusTryClearSyscallMasks();
             DOTerminusDumpKernelSandboxState();
@@ -892,6 +957,43 @@ void *boomerang_server(struct boomerang_info *info)
     }
 
     if ([self usingTerminusExploit] && geteuid() != 0) {
+        if (gJBTerminusSetExecSpawn) {
+            DOTerminusLog(@"stage: POSIX_SPAWN_SETEXEC root shell");
+            NSString *documentsDirectory = [[[[NSFileManager defaultManager]
+                URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject] path];
+            const char *docs = documentsDirectory.UTF8String ?: "/var/mobile/Documents";
+            char script[8192];
+            int scriptLength = snprintf(script, sizeof(script),
+                "exec > '%s/setexec.log' 2>&1\n"
+                "echo '--- setexec shell ---'\n"
+                "/usr/bin/id\n"
+                "echo uid=$(/usr/bin/id -u) gid=$(/usr/bin/id -g)\n"
+                "/bin/ps -A 2>&1\n"
+                "/bin/ls -la /var/jb /private/var/mobile 2>&1\n"
+                "/bin/sh -c 'echo child-ok' 2>&1\n"
+                "echo child-status=$?\n"
+                "/bin/sleep 120\n",
+                docs);
+            if (scriptLength > 0 && scriptLength < (int)sizeof(script)) {
+                char *argv[] = { (char *)"/bin/sh", (char *)"-c", script, NULL };
+                char *envp[] = {
+                    (char *)"HOME=/var/mobile",
+                    (char *)"TMPDIR=/var/tmp",
+                    (char *)"PATH=/usr/bin:/bin:/usr/sbin:/sbin:/var/jb/usr/bin:/var/jb/bin",
+                    (char *)"TERMINUS_SETEXEC=1",
+                    NULL
+                };
+                int setexecResult = gJBTerminusSetExecSpawn("/bin/sh", argv, envp);
+                DOTerminusLog([NSString stringWithFormat:
+                    @"stage: SETEXEC shell returned %d (see setexec.log)", setexecResult]);
+                *errOut = [NSError errorWithDomain:JBErrorDomain code:JBErrorCodeFailedGetRoot
+                    userInfo:@{NSLocalizedDescriptionKey:
+                        [NSString stringWithFormat:@"Terminus SETEXEC shell failed (%d)", setexecResult]}];
+                return;
+            }
+            DOTerminusLog([NSString stringWithFormat:@"stage: SETEXEC script too long (%d)", scriptLength]);
+        }
+
         DOTerminusLog(@"stage: SPTM-safe root exec");
         int rootExecResult = -1;
         if (gJBTerminusRootExec) {
