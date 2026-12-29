@@ -7,12 +7,119 @@
 
 #import <UIKit/UIKit.h>
 #import "DOAppDelegate.h"
+#import "DOJailbreaker.h"
 
 #import "DOEnvironmentManager.h"
 #import <libjailbreak/info.h>
 #import <libjailbreak/jbclient_xpc.h>
+#import <dispatch/dispatch.h>
+#import <dlfcn.h>
+#import <grp.h>
+#import <fcntl.h>
+#import <unistd.h>
+#import <errno.h>
+#import <string.h>
+#import <stdlib.h>
+#import <sys/qos.h>
+
+static NSString *gTerminusRootChildLogPath = nil;
+
+static void TerminusRootChildAppendLog(NSString *line)
+{
+    if (!line.length || !gTerminusRootChildLogPath) return;
+    NSData *data = [[line stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding];
+    NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:gTerminusRootChildLogPath];
+    if (!handle) {
+        [[NSFileManager defaultManager] createFileAtPath:gTerminusRootChildLogPath contents:data attributes:nil];
+        return;
+    }
+    @try {
+        [handle seekToEndOfFile];
+        [handle writeData:data];
+        [handle closeFile];
+    } @catch (__unused NSException *exception) {
+    }
+}
+
+static void TerminusRootChildExceptionHandler(NSException *exception)
+{
+    NSString *message = [NSString stringWithFormat:@"root child: uncaught exception %@: %@", exception.name, exception.reason];
+    if (gTerminusRootChildLogPath) {
+        int fd = open(gTerminusRootChildLogPath.fileSystemRepresentation, O_WRONLY | O_CREAT | O_APPEND, 0644);
+        if (fd >= 0) {
+            const char *text = message.UTF8String;
+            write(fd, text, strlen(text));
+            write(fd, "\n", 1);
+            close(fd);
+        }
+    }
+    void (*shutdownFn)(void) = (void (*)(void))dlsym(RTLD_DEFAULT, "terminus_krw_shutdown");
+    if (shutdownFn) shutdownFn();
+    _exit(13);
+}
 
 int main(int argc, char * argv[]) {
+    const char *rootExec = getenv("TERMINUS_ROOT_EXEC");
+    if (rootExec && rootExec[0] && strcmp(rootExec, "0") != 0) {
+        @autoreleasepool {
+        const char *docsEnv = getenv("TERMINUS_ROOT_DOCS");
+        NSString *documentsDirectory = (docsEnv && docsEnv[0])
+            ? [NSString stringWithUTF8String:docsEnv]
+            : [[[[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject] path];
+        gTerminusRootChildLogPath = [documentsDirectory stringByAppendingPathComponent:@"terminus.root.log"];
+        NSSetUncaughtExceptionHandler(TerminusRootChildExceptionHandler);
+        TerminusRootChildAppendLog([NSString stringWithFormat:@"root child: start uid=%d euid=%d gid=%d egid=%d",
+            getuid(), geteuid(), getgid(), getegid()]);
+        if (geteuid() != 0) {
+            TerminusRootChildAppendLog(@"root child: not euid 0, exiting");
+            return 10;
+        }
+        if (getuid() != 0) {
+            if (setgid(0) != 0) TerminusRootChildAppendLog([NSString stringWithFormat:@"root child: setgid(0) failed errno=%d", errno]);
+            if (setuid(0) != 0) TerminusRootChildAppendLog([NSString stringWithFormat:@"root child: setuid(0) failed errno=%d", errno]);
+            (void)setgroups(0, NULL);
+        }
+        TerminusRootChildAppendLog([NSString stringWithFormat:@"root child: ids uid=%d euid=%d gid=%d egid=%d",
+            getuid(), geteuid(), getgid(), getegid()]);
+
+        NSString *readyPath = [documentsDirectory stringByAppendingPathComponent:@"terminus.root.ready"];
+        [[@"ready\n" dataUsingEncoding:NSUTF8StringEncoding] writeToFile:readyPath atomically:YES];
+        TerminusRootChildAppendLog(@"root child: wrote ready marker");
+
+        NSString *goPath = [documentsDirectory stringByAppendingPathComponent:@"terminus.root.go"];
+        int waited = 0;
+        while (![[NSFileManager defaultManager] fileExistsAtPath:goPath] && waited < 15000) {
+            usleep(25000);
+            waited += 25;
+        }
+        if (![[NSFileManager defaultManager] fileExistsAtPath:goPath]) {
+            TerminusRootChildAppendLog(@"root child: go marker timeout, exiting");
+            return 11;
+        }
+        TerminusRootChildAppendLog(@"root child: go marker seen");
+
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            int exitCode = 12;
+            @autoreleasepool {
+                DOJailbreaker *jailbreaker = [[DOJailbreaker alloc] init];
+                NSError *error = nil;
+                BOOL didRemove = NO;
+                BOOL showLogs = YES;
+                [jailbreaker runWithError:&error didRemoveJailbreak:&didRemove showLogs:&showLogs];
+                TerminusRootChildAppendLog(error
+                    ? [NSString stringWithFormat:@"root child: flow error: %@", error.localizedDescription]
+                    : @"root child: flow finished");
+                void (*shutdownFn)(void) = (void (*)(void))dlsym(RTLD_DEFAULT, "terminus_krw_shutdown");
+                if (shutdownFn) shutdownFn();
+                TerminusRootChildAppendLog(@"root child: exit");
+                if (!error) exitCode = 0;
+            }
+            _exit(exitCode);
+        });
+        }
+        dispatch_main();
+    }
+
     if (argc >= 3) {
         if (!strcmp(argv[1], "trollstore")) {
             if (!strcmp(argv[2], "delete-bootstrap")) {

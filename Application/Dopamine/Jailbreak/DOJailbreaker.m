@@ -11,6 +11,9 @@
 #import "DOUIManager.h"
 #import "DOPreferenceManager.h"
 #import <sys/stat.h>
+#import <grp.h>
+#import <unistd.h>
+#import <errno.h>
 #import <compression.h>
 #import <xpf/xpf.h>
 #import <dlfcn.h>
@@ -292,12 +295,35 @@ typedef NS_ENUM(NSInteger, JBErrorCode) {
 - (NSError *)elevatePrivileges
 {
     DOTerminusLog(@"stage: elevating privileges");
-    if ([self usingTerminusExploit] &&
-        (gPrimitives.kwritebuf != NULL || gPrimitives.physwritebuf == NULL)) {
-        // Without the physical-aperture route the SPTM read-only cred zone
-        // would take an EL1 permission fault and panic the device. Fail the
-        // jailbreak cleanly instead.
-        return [NSError errorWithDomain:JBErrorDomain code:JBErrorCodeFailedGetRoot userInfo:@{NSLocalizedDescriptionKey:@"Terminus physical write routing is not active"}];
+    if (geteuid() == 0) {
+        // We were re-executed by the Terminus root-exec child: the kernel
+        // already performed the setuid transition for us.
+        if (getuid() != 0) {
+            if (setgid(0) != 0) DOTerminusLog(@"stage: setgid(0) failed errno=%d", errno);
+            if (setuid(0) != 0) DOTerminusLog(@"stage: setuid(0) failed errno=%d", errno);
+            (void)setgroups(0, NULL);
+        }
+        uint32_t csflags = 0;
+        csops(getpid(), CS_OPS_STATUS, &csflags, sizeof(csflags));
+        DOTerminusLog([NSString stringWithFormat:
+            @"stage: already root uid=%d euid=%d gid=%d egid=%d csflags=%#x",
+            getuid(), geteuid(), getgid(), getegid(), csflags]);
+        NSError *fsError = nil;
+        [[NSFileManager defaultManager] contentsOfDirectoryAtPath:@"/var" error:&fsError];
+        if (fsError) {
+            return [NSError errorWithDomain:JBErrorDomain code:JBErrorCodeFailedUnsandbox userInfo:@{NSLocalizedDescriptionKey:[NSString stringWithFormat:@"Root child cannot access /var (%@)", fsError.localizedDescription]}];
+        }
+        setenv("HOME", "/var/root", true);
+        setenv("CFFIXED_USER_HOME", "/var/root", true);
+        setenv("TMPDIR", "/var/tmp", true);
+        return nil;
+    }
+
+    if ([self usingTerminusExploit]) {
+        // SPTM's read-only credential zone (and its aperture alias) cannot be
+        // written directly; the only root path on Terminus is the exec-based
+        // transition, which must complete before this stage.
+        return [NSError errorWithDomain:JBErrorDomain code:JBErrorCodeFailedGetRoot userInfo:@{NSLocalizedDescriptionKey:@"Terminus root transition did not run"}];
     }
     uint64_t proc = proc_self();
     uint64_t ucred = proc_ucred(proc);
@@ -389,9 +415,18 @@ typedef NS_ENUM(NSInteger, JBErrorCode) {
         }
 
         if (developer_mode_storage) {
-            kwrite8(developer_mode_storage, 1);
+            uint8_t current = kread8(developer_mode_storage);
+            DOTerminusLog([NSString stringWithFormat:
+                @"stage: dev mode storage %#llx value %u", developer_mode_storage, current]);
+            if (current == 0) {
+                if ([self usingTerminusExploit]) {
+                    DOTerminusLog(@"stage: dev mode is off; skipping SPTM-protected store");
+                }
+                else {
+                    kwrite8(developer_mode_storage, 1);
+                }
+            }
         }
-        DOTerminusLog([NSString stringWithFormat:@"stage: dev mode storage %#llx", developer_mode_storage]);
     }
     return nil;
 }
@@ -648,7 +683,29 @@ void *boomerang_server(struct boomerang_info *info)
         [self cleanUpExploits];
         return;
     }
-    
+
+    if ([self usingTerminusExploit] && geteuid() != 0) {
+        DOTerminusLog(@"stage: SPTM-safe root exec");
+        int rootExecResult = -1;
+        if (gJBTerminusRootExec) {
+            rootExecResult = gJBTerminusRootExec([NSBundle mainBundle].executablePath.fileSystemRepresentation);
+        }
+        if (rootExecResult != 0) {
+            NSString *message;
+            if (rootExecResult == 1) {
+                message = @"Terminus root milestone reached (root + bootstrap prepared)";
+            }
+            else if (rootExecResult == -2) {
+                message = @"Terminus root obtained; child flow did not complete (see log)";
+            }
+            else {
+                message = [NSString stringWithFormat:@"Terminus root exec failed (%d)", rootExecResult];
+            }
+            *errOut = [NSError errorWithDomain:JBErrorDomain code:JBErrorCodeFailedGetRoot userInfo:@{NSLocalizedDescriptionKey: message}];
+            return;
+        }
+    }
+
     gSystemInfo.jailbreakSettings.markAppsAsDebugged = appJITEnabled;
     gSystemInfo.jailbreakSettings.jetsamMultiplier = jetsamMultiplierOption ? (jetsamMultiplierOption.doubleValue / 2) : 0;
     
@@ -689,6 +746,15 @@ void *boomerang_server(struct boomerang_info *info)
     
     *errOut = [[DOEnvironmentManager sharedManager] prepareBootstrap];
     if (*errOut) return;
+    if (getenv("TERMINUS_ROOT_MILESTONE")) {
+        const char *docsEnv = getenv("TERMINUS_ROOT_DOCS");
+        NSString *documentsDirectory = (docsEnv && docsEnv[0])
+            ? [NSString stringWithUTF8String:docsEnv]
+            : [[[[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject] path];
+        NSString *markerPath = [documentsDirectory stringByAppendingPathComponent:@"terminus.root.milestone"];
+        [[@"prepareBootstrap\n" dataUsingEncoding:NSUTF8StringEncoding] writeToFile:markerPath atomically:YES];
+        return;
+    }
     setenv("PATH", "/sbin:/bin:/usr/sbin:/usr/bin:/var/jb/sbin:/var/jb/bin:/var/jb/usr/sbin:/var/jb/usr/bin", 1);
     setenv("TERM", "xterm-256color", 1);
 

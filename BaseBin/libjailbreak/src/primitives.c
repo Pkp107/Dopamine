@@ -12,6 +12,7 @@
 struct kernel_primitives gPrimitives = { 0 };
 
 jb_phys_write_install_t gJBTerminusInstallPhysWrite = NULL;
+jb_terminus_root_exec_t gJBTerminusRootExec = NULL;
 jb_terminus_log_t gJBTerminusLogLine = NULL;
 int gJBTerminusTraceWrites = 0;
 

@@ -60,11 +60,18 @@ int kcall(uint64_t *result, uint64_t func, int argc, const uint64_t *argv);
 int kexec(kRegisterState *state);
 
 // Installed by the Terminus exploit framework once libjailbreak's translation
-// layer is initialized. Switches kernel writes to the SPTM physical aperture so
-// read-only zone objects (credentials, proc_ro, thread_ro, labels, cs blobs)
-// can be updated without taking an EL1 permission fault.
+// layer is initialized. Routes logical kernel writes through the SPTM physical
+// aperture for writable frames (read-only zone objects still take a permission
+// fault there and are handled by Terminus's exec-based privilege transition).
 typedef void (*jb_phys_write_install_t)(void);
 extern jb_phys_write_install_t gJBTerminusInstallPhysWrite;
+
+// SPTM-safe root transition: forks a child, re-executes the app and forges the
+// child's image_params attributes so the kernel itself performs the setuid
+// credential update. Returns 0 when the caller is already root, 1 when the root
+// child completed the current milestone, negative on failure.
+typedef int (*jb_terminus_root_exec_t)(const char *executablePath);
+extern jb_terminus_root_exec_t gJBTerminusRootExec;
 
 // Persisted logger published by the Terminus framework at exploit_init time.
 typedef void (*jb_terminus_log_t)(const char *line);

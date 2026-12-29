@@ -280,7 +280,7 @@ typedef struct {
             savedQueue[2] = (uint64_t)(uint32_t)lowWater << 32;
 
             page = mmap(NULL, kSocketPageSize, PROT_READ | PROT_WRITE,
-                        MAP_ANON | MAP_PRIVATE, -1, 0);
+                        MAP_ANON | MAP_SHARED, -1, 0);
             if (page == MAP_FAILED || ((uintptr_t)page & pageMask)) {
                 failure = @"socket carrier could not allocate an aligned page";
                 break;
@@ -293,6 +293,9 @@ typedef struct {
             }
             locked = YES;
             memset(page, 0, kSocketPageSize);
+            [self emit:[NSString stringWithFormat:
+                @"KRW carrier: page %p locked, limits low=%d high=%d",
+                page, lowWater, highWater]];
             uint64_t *marker = (uint64_t *)((uint8_t *)page + 0x300);
             *marker = originalMarker;
 
@@ -345,6 +348,9 @@ typedef struct {
                 failure = failure ?: @"app PID is absent from its process hash bucket";
                 break;
             }
+            [self emit:[NSString stringWithFormat:
+                @"KRW carrier: descriptor %@ selfProc %@",
+                KRWHex64(descriptor), KRWHex64(selfProc)]];
             uint64_t procRO = 0, task = 0, map = 0, pmap = 0;
             uint64_t rootVA = 0, rootPA = 0;
             if (!readPointer(selfProc + 0x18, &procRO,
@@ -368,6 +374,9 @@ typedef struct {
             uint64_t paptTable = 0;
             if (!readPointer(_target.socketApertureTablePointer + self.slide,
                              &paptTable, @"physical-aperture table")) break;
+            [self emit:[NSString stringWithFormat:
+                @"KRW carrier: root %@/%@ papt %@",
+                KRWHex64(rootVA), KRWHex64(rootPA), KRWHex64(paptTable)]];
             KRWPAPTRange rangeStorage[64] = {0};
             KRWPAPTRange *rangeCache = rangeStorage;
             __block BOOL rangeCountKnown = NO;
