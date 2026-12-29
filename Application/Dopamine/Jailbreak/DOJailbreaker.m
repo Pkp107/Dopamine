@@ -206,9 +206,13 @@ static int DOTerminusSandboxCheck(const char *operation, int filter, const char 
     return result;
 }
 
+static BOOL gDOTerminusSandboxForkAllowed = NO;
+static BOOL gDOTerminusSandboxExecAllowed = NO;
+
 static BOOL DOTerminusDumpSandboxChecks(void)
 {
-    DOTerminusSandboxCheck("process-fork", SANDBOX_CHECK_NO_REPORT, NULL);
+    gDOTerminusSandboxForkAllowed =
+        (DOTerminusSandboxCheck("process-fork", SANDBOX_CHECK_NO_REPORT, NULL) == 0);
     DOTerminusSandboxCheck("process-exec-update-label", SANDBOX_CHECK_NO_REPORT, NULL);
 
     NSString *appPath = [NSBundle mainBundle].executablePath ?: @"";
@@ -253,6 +257,7 @@ static BOOL DOTerminusDumpSandboxChecks(void)
     else {
         DOTerminusLog(@"sandbox-init: sandbox_init symbol not found");
     }
+    gDOTerminusSandboxExecAllowed = execAllowed;
     return execAllowed;
 }
 
@@ -946,10 +951,13 @@ void *boomerang_server(struct boomerang_info *info)
         return;
     }
 
+    BOOL terminusForkAllowed = NO;
+    BOOL terminusExecAllowed = NO;
     if ([self usingTerminusExploit]) {
         DOTerminusDumpEntitlements();
         DOTerminusDumpKernelSandboxState();
-        DOTerminusDumpSandboxChecks();
+        terminusExecAllowed = DOTerminusDumpSandboxChecks();
+        terminusForkAllowed = gDOTerminusSandboxForkAllowed;
         if (geteuid() != 0) {
             DOTerminusTryClearSyscallMasks();
             DOTerminusDumpKernelSandboxState();
@@ -957,44 +965,21 @@ void *boomerang_server(struct boomerang_info *info)
     }
 
     if ([self usingTerminusExploit] && geteuid() != 0) {
-        if (gJBTerminusSetExecSpawn) {
-            DOTerminusLog(@"stage: POSIX_SPAWN_SETEXEC root shell");
-            NSString *documentsDirectory = [[[[NSFileManager defaultManager]
-                URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject] path];
-            const char *docs = documentsDirectory.UTF8String ?: "/var/mobile/Documents";
-            char script[8192];
-            int scriptLength = snprintf(script, sizeof(script),
-                "exec > '%s/setexec.log' 2>&1\n"
-                "echo '--- setexec shell ---'\n"
-                "/usr/bin/id\n"
-                "echo uid=$(/usr/bin/id -u) gid=$(/usr/bin/id -g)\n"
-                "/bin/ps -A 2>&1\n"
-                "/bin/ls -la /var/jb /private/var/mobile 2>&1\n"
-                "/bin/sh -c 'echo child-ok' 2>&1\n"
-                "echo child-status=$?\n"
-                "/bin/sleep 120\n",
-                docs);
-            if (scriptLength > 0 && scriptLength < (int)sizeof(script)) {
-                char *argv[] = { (char *)"/bin/sh", (char *)"-c", script, NULL };
-                char *envp[] = {
-                    (char *)"HOME=/var/mobile",
-                    (char *)"TMPDIR=/var/tmp",
-                    (char *)"PATH=/usr/bin:/bin:/usr/sbin:/sbin:/var/jb/usr/bin:/var/jb/bin",
-                    (char *)"TERMINUS_SETEXEC=1",
-                    NULL
-                };
-                int setexecResult = gJBTerminusSetExecSpawn("/bin/sh", argv, envp);
-                DOTerminusLog([NSString stringWithFormat:
-                    @"stage: SETEXEC shell returned %d (see setexec.log)", setexecResult]);
-                *errOut = [NSError errorWithDomain:JBErrorDomain code:JBErrorCodeFailedGetRoot
-                    userInfo:@{NSLocalizedDescriptionKey:
-                        [NSString stringWithFormat:@"Terminus SETEXEC shell failed (%d)", setexecResult]}];
-                return;
-            }
-            DOTerminusLog([NSString stringWithFormat:@"stage: SETEXEC script too long (%d)", scriptLength]);
+        DOTerminusLog([NSString stringWithFormat:
+            @"stage: sandbox probe fork=%d exec=%d", terminusForkAllowed, terminusExecAllowed]);
+        if (!terminusForkAllowed) {
+            // Diagnostic build: do not start the in-place exec patcher. The
+            // previous build's thread scan was the source of the stuck kread.
+            *errOut = [NSError errorWithDomain:JBErrorDomain code:JBErrorCodeFailedGetRoot
+                userInfo:@{NSLocalizedDescriptionKey:
+                    [NSString stringWithFormat:@"Terminus sandbox probe: fork=%d exec=%d; log written",
+                        terminusForkAllowed, terminusExecAllowed]}];
+            return;
         }
 
-        DOTerminusLog(@"stage: SPTM-safe root exec");
+        // fork is allowed (normally only if sandbox_init unexpectedly
+        // succeeded). Reuse the existing root transition.
+        DOTerminusLog(@"stage: SPTM-safe root exec (fork allowed)");
         int rootExecResult = -1;
         if (gJBTerminusRootExec) {
             rootExecResult = gJBTerminusRootExec([NSBundle mainBundle].executablePath.fileSystemRepresentation);
