@@ -192,6 +192,57 @@ static void DOTerminusDumpKernelSandboxState(void)
         mask, forkBit, execBit, spawnBit);
 }
 
+// proc_allow_all_syscalls() writes straight to the syscall-mask buffers; on
+// SPTM the mask pages are protected (the 3dd0fac run panicked in sb_filter).
+// Check the aperture mapping first and only fill masks that are actually RW.
+static void DOTerminusTryClearSyscallMasks(void)
+{
+    uint64_t proc = proc_self();
+    if (!proc) return;
+    uint64_t procRo = kread_ptr(proc + koffsetof(proc, proc_ro));
+    if (!procRo) return;
+
+    // Validate the aperture safety check against two known pages: the proc
+    // structure is writable, ucred+svuid is in the read-only kauth_cred zone
+    // (the exact write that panicked the earlier builds). If the check
+    // disagrees, do not write anything.
+    uint64_t ucred = kread_ptr(procRo + koffsetof(proc_ro, ucred));
+    int procSafe = gJBTerminusWriteIsSafe ? gJBTerminusWriteIsSafe(proc) : -1;
+    int credSafe = (ucred && gJBTerminusWriteIsSafe)
+        ? gJBTerminusWriteIsSafe(ucred + koffsetof(ucred, svuid)) : -1;
+    DOTerminusLog(@"sandbox: safety probe proc=%d ucred+svuid=%d", procSafe, credSafe);
+    if (procSafe != 1 || credSafe != 0) {
+        DOTerminusLog(@"sandbox: safety probe mismatch, skipping mask writes");
+        return;
+    }
+
+    struct {
+        const char *name;
+        uint64_t offset;
+        uint32_t bitCount;
+    } masks[] = {
+        { "bsd",  koffsetof(proc_ro, syscall_filter_mask),  kconstant(nsysent) },
+        { "mach", koffsetof(proc_ro, mach_trap_filter_mask), kconstant(mach_trap_count) },
+    };
+
+    for (size_t i = 0; i < sizeof(masks) / sizeof(masks[0]); i++) {
+        if (!masks[i].offset || !masks[i].bitCount) continue;
+        uint64_t mask = kread_ptr(procRo + masks[i].offset);
+        int safe = (mask && gJBTerminusWriteIsSafe) ? gJBTerminusWriteIsSafe(mask) : 0;
+        DOTerminusLog(@"sandbox: %s mask=%#llx bits=%u apertureWritable=%d",
+            masks[i].name, mask, masks[i].bitCount, safe);
+        if (!mask || safe != 1) continue;
+
+        size_t byteCount = (masks[i].bitCount + 7) / 8;
+        uint8_t *ones = malloc(byteCount);
+        if (!ones) continue;
+        memset(ones, 0xff, byteCount);
+        int result = kwritebuf(mask, ones, byteCount);
+        free(ones);
+        DOTerminusLog(@"sandbox: %s mask fill result=%d", masks[i].name, result);
+    }
+}
+
 
 #define kCFPreferencesNoContainer CFSTR("kCFPreferencesNoContainer")
 void _CFPreferencesSetValueWithContainer(CFStringRef key, CFPropertyListRef value, CFStringRef applicationID, CFStringRef userName, CFStringRef hostName, CFStringRef containerPath);
@@ -835,12 +886,8 @@ void *boomerang_server(struct boomerang_info *info)
         DOTerminusDumpEntitlements();
         DOTerminusDumpKernelSandboxState();
         if (geteuid() != 0) {
-            uint64_t selfProc = proc_self();
-            if (selfProc) {
-                proc_allow_all_syscalls(selfProc);
-                DOTerminusLog(@"stage: allowed all syscalls for pid %d", getpid());
-                DOTerminusDumpKernelSandboxState();
-            }
+            DOTerminusTryClearSyscallMasks();
+            DOTerminusDumpKernelSandboxState();
         }
     }
 
