@@ -14,6 +14,8 @@
 #import <grp.h>
 #import <unistd.h>
 #import <errno.h>
+#import <stdlib.h>
+#import <string.h>
 #import <compression.h>
 #import <xpf/xpf.h>
 #import <dlfcn.h>
@@ -52,6 +54,142 @@ static void DOTerminusLog(NSString *format, ...)
     NSString *line = [[NSString alloc] initWithFormat:format arguments:arguments];
     va_end(arguments);
     if (line.length) gJBTerminusLogLine(line.UTF8String);
+}
+
+// Dumps the entitlements the running (ESign-signed) process actually has.
+// csops op 7 returns the AMFI os_entitlements XML blob, so this is the view
+// the kernel and sandbox use, not just what was in the IPA before signing.
+static void DOTerminusDumpEntitlements(void)
+{
+    uint32_t csFlags = 0;
+    if (csops(getpid(), CS_OPS_STATUS, &csFlags, sizeof(csFlags)) == 0) {
+        DOTerminusLog(@"entitlements: csflags=%#x platform=%d get-task-allow=%d validated=%d adhoc=%d",
+            csFlags,
+            (csFlags & CS_PLATFORM_BINARY) != 0,
+            (csFlags & CS_GET_TASK_ALLOW) != 0,
+            (csFlags & CS_ENTITLEMENTS_VALIDATED) != 0,
+            (csFlags & CS_ADHOC) != 0);
+    }
+    else {
+        DOTerminusLog(@"entitlements: CS_OPS_STATUS failed errno=%d (%s)", errno, strerror(errno));
+    }
+
+    const size_t capacity = 64 * 1024;
+    uint8_t *blob = calloc(1, capacity);
+    if (!blob) {
+        DOTerminusLog(@"entitlements: blob allocation failed");
+        return;
+    }
+
+    errno = 0;
+    int result = csops(getpid(), CS_OPS_ENTITLEMENTS_BLOB, blob, capacity);
+    if (result != 0) {
+        DOTerminusLog(@"entitlements: CS_OPS_ENTITLEMENTS_BLOB failed errno=%d (%s)",
+            errno, strerror(errno));
+        free(blob);
+        return;
+    }
+
+    // The blob starts with a CS_GenericBlob header; the XML follows it. Find
+    // the plist so this works whether the header length is host or network endian.
+    uint8_t *xml = NULL;
+    for (size_t i = 0; i + 8 < capacity; i++) {
+        if (!memcmp(blob + i, "<?xml", 5) || !memcmp(blob + i, "<plist", 6)) {
+            xml = blob + i;
+            break;
+        }
+    }
+    if (!xml) {
+        DOTerminusLog(@"entitlements: no XML plist in csops blob");
+        free(blob);
+        return;
+    }
+
+    size_t xmlLength = strnlen((const char *)xml, capacity - (size_t)(xml - blob));
+    NSData *data = [NSData dataWithBytes:xml length:xmlLength];
+    NSError *parseError = nil;
+    id plist = [NSPropertyListSerialization propertyListWithData:data
+                                                        options:NSPropertyListImmutable
+                                                         format:NULL
+                                                          error:&parseError];
+    if (![plist isKindOfClass:[NSDictionary class]]) {
+        DOTerminusLog(@"entitlements: plist parse failed (%@), raw length %zu",
+            parseError.localizedDescription, xmlLength);
+        free(blob);
+        return;
+    }
+
+    NSDictionary *dict = (NSDictionary *)plist;
+    NSArray *keys = [[dict allKeys] sortedArrayUsingSelector:@selector(compare:)];
+    DOTerminusLog(@"entitlements: %lu keys: %@",
+        (unsigned long)keys.count, [keys componentsJoinedByString:@","]);
+    id iokit = dict[@"com.apple.security.exception.iokit-user-client-class"];
+    if ([iokit isKindOfClass:[NSArray class]]) {
+        DOTerminusLog(@"entitlements: iokit=%@",
+            [(NSArray *)iokit componentsJoinedByString:@","]);
+    }
+    DOTerminusLog(@"entitlements: no-sandbox=%d platform-application=%d EVA=%d IML=%d",
+        [dict[@"com.apple.private.security.no-sandbox"] boolValue],
+        [dict[@"platform-application"] boolValue],
+        [dict[@"com.apple.developer.kernel.extended-virtual-addressing"] boolValue],
+        [dict[@"com.apple.developer.kernel.increased-memory-limit"] boolValue]);
+    free(blob);
+}
+
+// Reads the process's MAC label/syscall masks straight out of the kernel.
+// A set syscall bit means the sandbox policy is skipped for that syscall;
+// this tells us whether fork/exec are blocked before mac_proc_check_fork or
+// by the sandbox label itself.
+static void DOTerminusDumpKernelSandboxState(void)
+{
+    uint64_t proc = proc_self();
+    if (!proc) {
+        DOTerminusLog(@"sandbox: proc_self returned 0");
+        return;
+    }
+
+    uint64_t procRo = 0;
+    uint64_t ucred = 0;
+    uint64_t label = 0;
+    uint64_t mask = 0;
+    if (koffsetof(proc, proc_ro)) {
+        procRo = kread_ptr(proc + koffsetof(proc, proc_ro));
+    }
+    if (procRo && koffsetof(proc_ro, ucred)) {
+        ucred = kread_ptr(procRo + koffsetof(proc_ro, ucred));
+    }
+    if (ucred && koffsetof(ucred, label)) {
+        label = kread_ptr(ucred + koffsetof(ucred, label));
+    }
+    if (procRo && koffsetof(proc_ro, syscall_filter_mask)) {
+        mask = kread_ptr(procRo + koffsetof(proc_ro, syscall_filter_mask));
+    }
+
+    uint32_t sandboxSlot = 0;
+    uint64_t slotValue = 0;
+    if (label) {
+        uint64_t slotAddress = 0xfffffff0083c3fe4ULL + gSystemInfo.kernelConstant.slide;
+        sandboxSlot = kread32(slotAddress);
+        if (sandboxSlot < 8) {
+            slotValue = kread64(label + 8 + (uint64_t)sandboxSlot * 8);
+        }
+    }
+    BOOL hasSandboxLabel = slotValue != 0 && slotValue != ~0ULL;
+
+    int forkBit = -1, execBit = -1, spawnBit = -1;
+    if (mask) {
+        uint8_t forkByte = kread8(mask + (2 >> 3));
+        uint8_t execByte = kread8(mask + (59 >> 3));
+        uint8_t spawnByte = kread8(mask + (244 >> 3));
+        forkBit = (forkByte >> (2 & 7)) & 1;
+        execBit = (execByte >> (59 & 7)) & 1;
+        spawnBit = (spawnByte >> (244 & 7)) & 1;
+    }
+
+    DOTerminusLog(@"sandbox: proc=%#llx proc_ro=%#llx ucred=%#llx label=%#llx slot=%u slotValue=%#llx sandboxLabel=%d",
+        proc, procRo, ucred, label, sandboxSlot, slotValue, hasSandboxLabel);
+    DOTerminusLog(@"sandbox: bsdMask=%#llx forkBit=%d execBit=%d spawnBit=%d",
+        mask, forkBit, execBit, spawnBit);
 }
 
 
@@ -691,6 +829,19 @@ void *boomerang_server(struct boomerang_info *info)
         // We don't care about the return value of cleanup at this point, we just need to prevent a panic on exit
         [self cleanUpExploits];
         return;
+    }
+
+    if ([self usingTerminusExploit]) {
+        DOTerminusDumpEntitlements();
+        DOTerminusDumpKernelSandboxState();
+        if (geteuid() != 0) {
+            uint64_t selfProc = proc_self();
+            if (selfProc) {
+                proc_allow_all_syscalls(selfProc);
+                DOTerminusLog(@"stage: allowed all syscalls for pid %d", getpid());
+                DOTerminusDumpKernelSandboxState();
+            }
+        }
     }
 
     if ([self usingTerminusExploit] && geteuid() != 0) {
