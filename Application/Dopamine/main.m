@@ -25,6 +25,7 @@
 static NSString *gTerminusRootChildLogPath = nil;
 
 extern void TerminusDebugServerStart(NSString *logPath);
+extern int terminus_root_exec_helper_main(int fd);
 
 static void TerminusRootChildAppendLog(NSString *line)
 {
@@ -61,6 +62,12 @@ static void TerminusRootChildExceptionHandler(NSException *exception)
 }
 
 int main(int argc, char * argv[]) {
+    if (argc >= 2 && !strcmp(argv[1], "--terminus-exec-helper")) {
+        // Fresh helper process: wait for the parent's exec request on fd 3,
+        // then re-exec this binary with the root environment.
+        int helperResult = terminus_root_exec_helper_main(3);
+        return helperResult < 0 ? 20 : 0;
+    }
     const char *rootExec = getenv("TERMINUS_ROOT_EXEC");
     if (rootExec && rootExec[0] && strcmp(rootExec, "0") != 0) {
         @autoreleasepool {
