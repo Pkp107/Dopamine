@@ -419,11 +419,15 @@ typedef NS_ENUM(NSInteger, JBErrorCode) {
             DOTerminusLog([NSString stringWithFormat:
                 @"stage: dev mode storage %#llx value %u", developer_mode_storage, current]);
             if (current == 0) {
+                BOOL safe = YES;
                 if ([self usingTerminusExploit]) {
-                    DOTerminusLog(@"stage: dev mode is off; skipping SPTM-protected store");
+                    safe = gJBTerminusWriteIsSafe ? (gJBTerminusWriteIsSafe(developer_mode_storage) != 0) : NO;
+                }
+                if (safe) {
+                    kwrite8(developer_mode_storage, 1);
                 }
                 else {
-                    kwrite8(developer_mode_storage, 1);
+                    DOTerminusLog(@"stage: dev mode is off and its storage is protected; skipping");
                 }
             }
         }
@@ -644,6 +648,11 @@ void *boomerang_server(struct boomerang_info *info)
 
 - (NSError *)cleanUpPostExploitation
 {
+    if ([self usingTerminusExploit]) {
+        // SPTM credentials are read-only, and the root child must stay root
+        // until the userspace reboot. Dropping the uid here would panic.
+        return nil;
+    }
     if (@available(iOS 17.0, *)) {
         uint64_t proc = proc_self();
         uint64_t ucred = proc_ucred(proc);
@@ -693,7 +702,10 @@ void *boomerang_server(struct boomerang_info *info)
         if (rootExecResult != 0) {
             NSString *message;
             if (rootExecResult == 1) {
-                message = @"Terminus root milestone reached (root + bootstrap prepared)";
+                message = @"Terminus milestone reached (root/bootstrap/trustcache; see log)";
+            }
+            else if (rootExecResult == 2) {
+                message = @"Terminus jailbreak flow completed; userspace reboot in progress";
             }
             else if (rootExecResult == -2) {
                 message = @"Terminus root obtained; child flow did not complete (see log)";
@@ -773,6 +785,21 @@ void *boomerang_server(struct boomerang_info *info)
     *errOut = [self loadBasebinTrustcache];
     if (*errOut) {
         [self cleanUpPostExploitation];
+        return;
+    }
+
+    if ([self usingTerminusExploit] && getenv("TERMINUS_ROOT_EXEC")) {
+        // launchdhook needs the physrw handoff, which the Terminus socket
+        // carrier cannot provide yet. Stop at a stable milestone instead of
+        // entering the boomerang wait with a primitive that cannot be handed
+        // off. The marker lets the parent report how far this run got.
+        const char *docsEnv = getenv("TERMINUS_ROOT_DOCS");
+        NSString *documentsDirectory = (docsEnv && docsEnv[0])
+            ? [NSString stringWithUTF8String:docsEnv]
+            : [[[[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject] path];
+        NSString *markerPath = [documentsDirectory stringByAppendingPathComponent:@"terminus.root.milestone"];
+        [[@"trustcache\n" dataUsingEncoding:NSUTF8StringEncoding] writeToFile:markerPath atomically:YES];
+        *errOut = [NSError errorWithDomain:JBErrorDomain code:JBErrorCodeFailedInitProtection userInfo:@{NSLocalizedDescriptionKey:@"Terminus milestone: root, bootstrap and trustcache are ready"}];
         return;
     }
 

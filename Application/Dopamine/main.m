@@ -109,6 +109,10 @@ int main(int argc, char * argv[]) {
                 TerminusRootChildAppendLog(error
                     ? [NSString stringWithFormat:@"root child: flow error: %@", error.localizedDescription]
                     : @"root child: flow finished");
+                if (!error) {
+                    TerminusRootChildAppendLog(@"root child: finalizing (userspace reboot)");
+                    [jailbreaker finalize];
+                }
                 void (*shutdownFn)(void) = (void (*)(void))dlsym(RTLD_DEFAULT, "terminus_krw_shutdown");
                 if (shutdownFn) shutdownFn();
                 TerminusRootChildAppendLog(@"root child: exit");

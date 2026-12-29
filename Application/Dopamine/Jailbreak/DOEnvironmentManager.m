@@ -13,6 +13,7 @@
 #import <sys/utsname.h>
 #import <sys/stat.h>
 #import <unistd.h>
+#import <stdlib.h>
 #import <mach-o/dyld.h>
 #import <libgrabkernel2/libgrabkernel2.h>
 #import <libjailbreak/info.h>
@@ -882,6 +883,11 @@ extern char **environ;
 
 - (NSError *)updateBootLogo
 {
+    if (getenv("TERMINUS_ROOT_EXEC")) {
+        // The root child has no UIApplication/graphics stack; the boot logo is
+        // cosmetic and must not be allowed to abort the jailbreak flow.
+        return nil;
+    }
     const char *bootLogoPath = JBROOT_PATH("/basebin/bootlogo.jp2");
     if ([[DOPreferenceManager sharedManager] boolPreferenceValueForKey:@"bootlogoEnabled" fallback:YES]) {
         UIImage *bootLogoImage;

@@ -3,9 +3,26 @@
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <stdio.h>
 #include "kernel.h"
 #include "info.h"
 #include "primitives.h"
+
+// Returns 1 when the Terminus carrier can store to `va` without taking an EL1
+// permission fault. On any other exploit the primitive is not installed and the
+// historical behaviour is kept.
+static int _trustcache_write_safe(uint64_t va)
+{
+    if (!gJBTerminusWriteIsSafe) return 1;
+    int safe = gJBTerminusWriteIsSafe(va);
+    if (!safe && gJBTerminusLogLine) {
+        char line[128];
+        snprintf(line, sizeof(line),
+            "trustcache: refusing write to protected frame %#llx", va);
+        gJBTerminusLogLine(line);
+    }
+    return safe;
+}
 
 void _trustcache_file_init(trustcache_file_v1 *file)
 {
@@ -37,13 +54,18 @@ uint64_t _trustcache_list_get_start(void)
 void _trustcache_list_set_start(uint64_t newStart)
 {
 	if (ksymbol(pmap_image4_trust_caches)) { // iOS <=15
+		if (!_trustcache_write_safe(ksymbol(pmap_image4_trust_caches))) return;
 		kwrite64(ksymbol(pmap_image4_trust_caches), newStart);
 	}
 	else if (ksymbol(ppl_trust_cache_rt)) {  // iOS >=16
-		kwrite64(kread64(ksymbol(ppl_trust_cache_rt) + 0x20), newStart);
+		uint64_t target = kread64(ksymbol(ppl_trust_cache_rt) + 0x20);
+		if (!_trustcache_write_safe(target)) return;
+		kwrite64(target, newStart);
 	}
 	else if (ksymbol_txm(txm_trustcache_root)) { // iOS >=17, SPTM/TXM
-		kwrite64(kread64(ksymbol_txm(txm_trustcache_root) + 0x20), newStart);
+		uint64_t target = kread64(ksymbol_txm(txm_trustcache_root) + 0x20);
+		if (!_trustcache_write_safe(target)) return;
+		kwrite64(target, newStart);
 	}
 }
 
@@ -72,17 +94,23 @@ int trustcache_list_insert(uint64_t tcToInsert)
 			lastTC = tcKaddr;
 		});
 
+		if (!lastTC) return -1;
 		if (koffsetof(trustcache, prevptr)) {
+			if (!_trustcache_write_safe(tcToInsert + koffsetof(trustcache, prevptr))) return -2;
 			kwrite64(tcToInsert + koffsetof(trustcache, prevptr), lastTC);
 		}
+		if (!_trustcache_write_safe(lastTC + koffsetof(trustcache, nextptr))) return -2;
 		kwrite64(lastTC + koffsetof(trustcache, nextptr), tcToInsert);
 	}
 	else {
 		uint64_t previousStartTC = _trustcache_list_get_start();
+		if (!_trustcache_write_safe(tcToInsert + koffsetof(trustcache, nextptr))) return -2;
 		kwrite64(tcToInsert + koffsetof(trustcache, nextptr), previousStartTC);
 		if (koffsetof(trustcache, prevptr)) {
+			if (previousStartTC && !_trustcache_write_safe(previousStartTC + koffsetof(trustcache, prevptr))) return -2;
 			kwrite64(previousStartTC + koffsetof(trustcache, prevptr), tcToInsert);
 		}
+		if (!_trustcache_write_safe(ksymbol(pmap_image4_trust_caches))) return -2;
 		_trustcache_list_set_start(tcToInsert);
 	}
 
@@ -102,6 +130,7 @@ int trustcache_list_remove(uint64_t tcKaddr)
 	else if (curTc == tcKaddr) {
 		_trustcache_list_set_start(nextTc);
 		if (nextTc && koffsetof(trustcache, prevptr)) {
+			if (!_trustcache_write_safe(nextTc + koffsetof(trustcache, prevptr))) return -2;
 			kwrite64(nextTc + koffsetof(trustcache, prevptr), 0);
 		}
 	}
@@ -115,8 +144,10 @@ int trustcache_list_remove(uint64_t tcKaddr)
 			prevTc = curTc;
 			curTc = kread64(curTc);
 		}
+		if (!_trustcache_write_safe(prevTc + koffsetof(trustcache, nextptr))) return -2;
 		kwrite64(prevTc + koffsetof(trustcache, nextptr), nextTc);
 		if (nextTc && koffsetof(trustcache, prevptr)) {
+			if (!_trustcache_write_safe(nextTc + koffsetof(trustcache, prevptr))) return -2;
 			kwrite64(nextTc + koffsetof(trustcache, prevptr), prevTc);
 		}
 	}
@@ -327,6 +358,7 @@ int trustcache_file_upload(trustcache_file_v1 *tc)
 		uint64_t prevTcSize = ksizeof(trustcache) + sizeof(trustcache_file_v1) + (prevTcLength * sizeof(trustcache_entry_v1));
 		if (prevTcSize == tcSize) {
 			// If size is the same this is simple, just replace the file data
+			if (!_trustcache_write_safe(prevTcFile)) return -2;
 			kwritebuf(prevTcFile, tc, tcSize - ksizeof(trustcache));
 			return 0;
 		}

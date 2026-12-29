@@ -73,6 +73,13 @@ extern jb_phys_write_install_t gJBTerminusInstallPhysWrite;
 typedef int (*jb_terminus_root_exec_t)(const char *executablePath);
 extern jb_terminus_root_exec_t gJBTerminusRootExec;
 
+// Returns 1 when a kernel store to `va` through the active Terminus write
+// route (direct carrier or physical aperture) is backed by a writable EL1 PTE.
+// TXM/SPTM-protected frames return 0 so callers can skip the write instead of
+// taking a permission fault.
+typedef int (*jb_terminus_write_safe_t)(uint64_t va);
+extern jb_terminus_write_safe_t gJBTerminusWriteIsSafe;
+
 // Persisted logger published by the Terminus framework at exploit_init time.
 typedef void (*jb_terminus_log_t)(const char *line);
 extern jb_terminus_log_t gJBTerminusLogLine;
