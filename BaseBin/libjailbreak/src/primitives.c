@@ -10,6 +10,9 @@
 
 struct kernel_primitives gPrimitives = { 0 };
 
+jb_phys_write_install_t gJBTerminusInstallPhysWrite = NULL;
+jb_terminus_log_t gJBTerminusLogLine = NULL;
+
 // Wrappers physical <-> virtual
 
 void enumerate_pages(uint64_t start, size_t size, uint64_t pageSize, bool (^block)(uint64_t curStart, size_t curSize))

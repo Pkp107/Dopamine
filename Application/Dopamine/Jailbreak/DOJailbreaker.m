@@ -36,7 +36,21 @@
 #import "spawn.h"
 #import "clock_alarm.h"
 #import <IOSurface/IOSurfaceRef.h>
+#import <stdarg.h>
 int posix_spawnattr_set_registered_ports_np(posix_spawnattr_t * __restrict attr, mach_port_t portarray[], uint32_t count);
+
+// Mirror jailbreak stage markers into Terminus's persisted log so a panic still
+// leaves the last reached step readable from Documents/terminus.log.
+static void DOTerminusLog(NSString *format, ...)
+{
+    if (!gJBTerminusLogLine) return;
+    va_list arguments;
+    va_start(arguments, format);
+    NSString *line = [[NSString alloc] initWithFormat:format arguments:arguments];
+    va_end(arguments);
+    if (line.length) gJBTerminusLogLine(line.UTF8String);
+}
+
 
 #define kCFPreferencesNoContainer CFSTR("kCFPreferencesNoContainer")
 void _CFPreferencesSetValueWithContainer(CFStringRef key, CFPropertyListRef value, CFStringRef applicationID, CFStringRef userName, CFStringRef hostName, CFStringRef containerPath);
@@ -204,7 +218,17 @@ typedef NS_ENUM(NSInteger, JBErrorCode) {
     jbinfo_initialize_boot_constants();
     libjailbreak_translation_init();
     libjailbreak_IOSurface_primitives_init();
-    
+
+    if ([self usingTerminusExploit]) {
+        // Route logical kernel writes through the SPTM physical aperture so
+        // credentials and the other read-only zone objects stay writable.
+        if (!gJBTerminusInstallPhysWrite) {
+            return [NSError errorWithDomain:JBErrorDomain code:JBErrorCodeFailedExploitation userInfo:@{NSLocalizedDescriptionKey:@"Terminus physical write routing is unavailable"}];
+        }
+        gJBTerminusInstallPhysWrite();
+        DOTerminusLog(@"stage: phys write routing installed");
+    }
+
     if (pacBypass) {
         [[DOUIManager sharedInstance] sendLog:[NSString stringWithFormat:DOLocalizedString(@"Bypassing PAC (%@)"), pacBypass.name] debug:NO];
         if ([pacBypass load] != 0) {[kernelExploit cleanup]; return [NSError errorWithDomain:JBErrorDomain code:JBErrorCodeFailedLoadingExploit userInfo:@{NSLocalizedDescriptionKey:[NSString stringWithFormat:@"Failed to load PAC bypass: %s", dlerror()]}];};
@@ -267,9 +291,18 @@ typedef NS_ENUM(NSInteger, JBErrorCode) {
 
 - (NSError *)elevatePrivileges
 {
+    DOTerminusLog(@"stage: elevating privileges");
+    if ([self usingTerminusExploit] &&
+        (gPrimitives.kwritebuf != NULL || gPrimitives.physwritebuf == NULL)) {
+        // Without the physical-aperture route the SPTM read-only cred zone
+        // would take an EL1 permission fault and panic the device. Fail the
+        // jailbreak cleanly instead.
+        return [NSError errorWithDomain:JBErrorDomain code:JBErrorCodeFailedGetRoot userInfo:@{NSLocalizedDescriptionKey:@"Terminus physical write routing is not active"}];
+    }
     uint64_t proc = proc_self();
     uint64_t ucred = proc_ucred(proc);
-    
+    DOTerminusLog([NSString stringWithFormat:@"stage: proc %#llx ucred %#llx", proc, ucred]);
+
     // Get uid 0
     kwrite32(proc + koffsetof(proc, svuid), 0);
     kwrite32(ucred + koffsetof(ucred, svuid), 0);
@@ -291,13 +324,16 @@ typedef NS_ENUM(NSInteger, JBErrorCode) {
     
     if (getuid() != 0) return [NSError errorWithDomain:JBErrorDomain code:JBErrorCodeFailedGetRoot userInfo:@{NSLocalizedDescriptionKey:[NSString stringWithFormat:@"Failed to get root, uid still %d", getuid()]}];
     if (getgid() != 0) return [NSError errorWithDomain:JBErrorDomain code:JBErrorCodeFailedGetRoot userInfo:@{NSLocalizedDescriptionKey:[NSString stringWithFormat:@"Failed to get root, gid still %d", getgid()]}];
-    
+    DOTerminusLog([NSString stringWithFormat:@"stage: root uid=%d gid=%d", getuid(), getgid()]);
+
     // Unsandbox
     uint64_t label = kread_ptr(ucred + koffsetof(ucred, label));
+    DOTerminusLog([NSString stringWithFormat:@"stage: mac label %#llx", label]);
     mac_label_set(label, 1, -1);
     NSError *error = nil;
     [[NSFileManager defaultManager] contentsOfDirectoryAtPath:@"/var" error:&error];
     if (error) return [NSError errorWithDomain:JBErrorDomain code:JBErrorCodeFailedUnsandbox userInfo:@{NSLocalizedDescriptionKey:[NSString stringWithFormat:@"Failed to unsandbox, /var does not seem accessible (%s)", error.description.UTF8String]}];
+    DOTerminusLog(@"stage: sandbox label cleared");
     setenv("HOME", "/var/root", true);
     setenv("CFFIXED_USER_HOME", "/var/root", true);
     setenv("TMPDIR", "/var/tmp", true);
@@ -328,6 +364,7 @@ typedef NS_ENUM(NSInteger, JBErrorCode) {
     uint32_t csflags;
     csops(getpid(), CS_OPS_STATUS, &csflags, sizeof(csflags));
     if (!(csflags & CS_PLATFORM_BINARY)) return [NSError errorWithDomain:JBErrorDomain code:JBErrorCodeFailedPlatformize userInfo:@{NSLocalizedDescriptionKey:@"Failed to get CS_PLATFORM_BINARY"}];
+    DOTerminusLog([NSString stringWithFormat:@"stage: csflags %#x", csflags]);
     
     return nil;
 }
@@ -341,6 +378,7 @@ typedef NS_ENUM(NSInteger, JBErrorCode) {
 
 - (NSError *)ensureDevModeEnabled
 {
+    DOTerminusLog(@"stage: ensure dev mode");
     if (@available(iOS 16.0, *)) {
         uint64_t developer_mode_storage = 0;
         if (ksymbol(developer_mode_enabled)) {
@@ -353,17 +391,20 @@ typedef NS_ENUM(NSInteger, JBErrorCode) {
         if (developer_mode_storage) {
             kwrite8(developer_mode_storage, 1);
         }
+        DOTerminusLog([NSString stringWithFormat:@"stage: dev mode storage %#llx", developer_mode_storage]);
     }
     return nil;
 }
 
 - (NSError *)loadBasebinTrustcache
 {
+    DOTerminusLog(@"stage: load basebin trustcache");
     trustcache_file_v1 *basebinTcFile = NULL;
     if (trustcache_file_build_from_path(JBROOT_PATH("/basebin/basebin.tc"), &basebinTcFile) == 0) {
         int r = trustcache_file_upload_with_uuid(basebinTcFile, BASEBIN_TRUSTCACHE_UUID);
         free(basebinTcFile);
         if (r != 0) return [NSError errorWithDomain:JBErrorDomain code:JBErrorCodeFailedBasebinTrustcache userInfo:@{NSLocalizedDescriptionKey : [NSString stringWithFormat:@"Failed to upload BaseBin trustcache: %d", r]}];
+        DOTerminusLog(@"stage: basebin trustcache uploaded");
         return nil;
     }
     return [NSError errorWithDomain:JBErrorDomain code:JBErrorCodeFailedBasebinTrustcache userInfo:@{NSLocalizedDescriptionKey : @"Failed to load BaseBin trustcache"}];
@@ -390,6 +431,7 @@ void *boomerang_server(struct boomerang_info *info)
 
 - (NSError *)injectLaunchdHook
 {
+    DOTerminusLog(@"stage: inject launchd hook");
     // Host a boomerang server that will be used by launchdhook to get the jailbreak primitives from this app
     mach_port_t serverPort = MACH_PORT_NULL;
     mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &serverPort);

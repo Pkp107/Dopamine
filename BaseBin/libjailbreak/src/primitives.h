@@ -59,6 +59,17 @@ int kaccess_mapped(uint64_t va, uint64_t size, kernel_map_accessor accessorBlock
 int kcall(uint64_t *result, uint64_t func, int argc, const uint64_t *argv);
 int kexec(kRegisterState *state);
 
+// Installed by the Terminus exploit framework once libjailbreak's translation
+// layer is initialized. Switches kernel writes to the SPTM physical aperture so
+// read-only zone objects (credentials, proc_ro, thread_ro, labels, cs blobs)
+// can be updated without taking an EL1 permission fault.
+typedef void (*jb_phys_write_install_t)(void);
+extern jb_phys_write_install_t gJBTerminusInstallPhysWrite;
+
+// Persisted logger published by the Terminus framework at exploit_init time.
+typedef void (*jb_terminus_log_t)(const char *line);
+extern jb_terminus_log_t gJBTerminusLogLine;
+
 int kmap(uint64_t pa, uint64_t size, void **uaddr);
 int kalloc_with_options(uint64_t *addr, uint64_t size, kalloc_options options);
 int kalloc(uint64_t *addr, uint64_t size);
