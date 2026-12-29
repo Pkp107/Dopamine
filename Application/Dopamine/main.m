@@ -24,6 +24,8 @@
 
 static NSString *gTerminusRootChildLogPath = nil;
 
+extern void TerminusDebugServerStart(NSString *logPath);
+
 static void TerminusRootChildAppendLog(NSString *line)
 {
     if (!line.length || !gTerminusRootChildLogPath) return;
@@ -109,6 +111,12 @@ int main(int argc, char * argv[]) {
                 TerminusRootChildAppendLog(error
                     ? [NSString stringWithFormat:@"root child: flow error: %@", error.localizedDescription]
                     : @"root child: flow finished");
+                if (getenv("TERMINUS_DEBUG_SERVER")) {
+                    // Diagnostic build: keep the carrier and this process alive,
+                    // expose the web console, and do not userspace-reboot.
+                    TerminusRootChildAppendLog(@"root child: starting debug server");
+                    TerminusDebugServerStart(gTerminusRootChildLogPath);
+                }
                 if (!error) {
                     TerminusRootChildAppendLog(@"root child: finalizing (userspace reboot)");
                     [jailbreaker finalize];
