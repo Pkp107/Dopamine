@@ -793,6 +793,8 @@ void *boomerang_server(struct boomerang_info *info)
         // carrier cannot provide yet. Stop at a stable milestone instead of
         // entering the boomerang wait with a primitive that cannot be handed
         // off. The marker lets the parent report how far this run got.
+        int jbctlResult = exec_cmd(JBROOT_PATH("/basebin/jbctl"), NULL);
+        DOTerminusLog([NSString stringWithFormat:@"stage: basebin jbctl exec status %d", jbctlResult]);
         const char *docsEnv = getenv("TERMINUS_ROOT_DOCS");
         NSString *documentsDirectory = (docsEnv && docsEnv[0])
             ? [NSString stringWithUTF8String:docsEnv]
