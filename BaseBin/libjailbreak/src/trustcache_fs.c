@@ -80,12 +80,13 @@ int jb_trustcache_add_file(const char *filePath)
 	uint32_t cdhashCount = 0;
 	file_collect_untrusted_cdhashes_by_path(filePath, &cdhashes, &cdhashCount);
 
+	int result = 0;
 	if (cdhashes && cdhashCount > 0) {
-		jb_trustcache_add_cdhashes(cdhashes, cdhashCount);
+		result = jb_trustcache_add_cdhashes(cdhashes, cdhashCount);
 		free(cdhashes);
 	}
 
-	return 0;
+	return result;
 }
 
 int jb_trustcache_add_directory(const char *directoryPath, bool recursive)
@@ -94,11 +95,11 @@ int jb_trustcache_add_directory(const char *directoryPath, bool recursive)
 	uint32_t cdhashCount = 0;
 
 	directory_collect_untrusted_cdhashes_by_path(directoryPath, recursive, &cdhashes, &cdhashCount);
+	int result = 0;
 	if (cdhashes && cdhashCount > 0) {
 		printf("Added %u cdhashes\n", cdhashCount);
-		jb_trustcache_add_cdhashes(cdhashes, cdhashCount);
+		result = jb_trustcache_add_cdhashes(cdhashes, cdhashCount);
 		free(cdhashes);
 	}
-
-	return 0;
+	return result;
 }

@@ -213,7 +213,10 @@ uint64_t _jb_trustcache_grow(void)
 		*(uint64_t *)(jbTc->trustcache + koffsetof(trustcache, type)) = 0x5;
 	}
 	kwritebuf(jbTcKern, jbTc, sizeof(*jbTc));
-	trustcache_list_insert(jbTcKern);
+	if (trustcache_list_insert(jbTcKern) != 0) {
+		kfree(jbTcKern, 0x4000);
+		return 0;
+	}
 	return jbTcKern;
 }
 
@@ -233,6 +236,7 @@ int jb_trustcache_add_entries(struct trustcache_entry_v1 *entries, uint32_t entr
 		});
 		if (freeJbTcKaddr == 0) {
 			freeJbTcKaddr = _jb_trustcache_grow();
+			if (freeJbTcKaddr == 0) return -1;
 		}
 
 		uint32_t entryCountToInsert = JB_TRUSTCACHE_ENTRY_COUNT - freeJbTcCurrentLength;
