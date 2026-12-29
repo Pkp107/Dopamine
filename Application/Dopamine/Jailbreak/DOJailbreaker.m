@@ -41,7 +41,6 @@
 #import <IOSurface/IOSurfaceRef.h>
 #import <stdarg.h>
 int posix_spawnattr_set_registered_ports_np(posix_spawnattr_t * __restrict attr, mach_port_t portarray[], uint32_t count);
-extern int terminus_root_exec_prepare(void);
 
 // Mirror jailbreak stage markers into Terminus's persisted log so a panic still
 // leaves the last reached step readable from Documents/terminus.log.
@@ -217,12 +216,6 @@ typedef NS_ENUM(NSInteger, JBErrorCode) {
     
     [[DOUIManager sharedInstance] sendLog:[NSString stringWithFormat:DOLocalizedString(@"Exploiting Kernel (%@)"), kernelExploit.name] debug:NO];
     if ([kernelExploit load] != 0) return [NSError errorWithDomain:JBErrorDomain code:JBErrorCodeFailedLoadingExploit userInfo:@{NSLocalizedDescriptionKey:[NSString stringWithFormat:@"Failed to load kernel exploit: %s", dlerror()]}];
-    if ([self usingTerminusExploit] && geteuid() != 0 && !getenv("TERMINUS_ROOT_EXEC")) {
-        // Create the helper that will re-exec this binary as root before the
-        // exploit grows the address space; a post-exploit fork can fail.
-        int prepareResult = terminus_root_exec_prepare();
-        DOTerminusLog(@"stage: root exec prepare %d", prepareResult);
-    }
     if ([kernelExploit run] != 0) return [NSError errorWithDomain:JBErrorDomain code:JBErrorCodeFailedExploitation userInfo:@{NSLocalizedDescriptionKey:@"Failed to exploit kernel"}];
     
     jbinfo_initialize_boot_constants();

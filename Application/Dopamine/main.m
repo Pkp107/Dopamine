@@ -25,7 +25,6 @@
 static NSString *gTerminusRootChildLogPath = nil;
 
 extern void TerminusDebugServerStart(NSString *logPath);
-extern int terminus_root_exec_helper_main(int fd);
 
 static void TerminusRootChildAppendLog(NSString *line)
 {
@@ -61,11 +60,59 @@ static void TerminusRootChildExceptionHandler(NSException *exception)
     _exit(13);
 }
 
+typedef struct {
+    char path[1024];
+    char docs[1024];
+} TerminusAppRootExecRequest;
+
+static int TerminusAppExecHelperMain(int fd)
+{
+    static TerminusAppRootExecRequest request;
+    size_t total = 0;
+    while (total < sizeof(request)) {
+        ssize_t n = read(fd, ((char *)&request) + total, sizeof(request) - total);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (n == 0) return -1;
+        total += (size_t)n;
+    }
+    request.path[sizeof(request.path) - 1] = 0;
+    request.docs[sizeof(request.docs) - 1] = 0;
+
+    char docsEnv[1100];
+    const char *prefix = "TERMINUS_ROOT_DOCS=";
+    char *out = docsEnv;
+    char *end = docsEnv + sizeof(docsEnv) - 1;
+    while (*prefix && out < end) *out++ = *prefix++;
+    const char *src = request.docs;
+    while (*src && out < end) *out++ = *src++;
+    *out = 0;
+
+    char *argv[] = { request.path, NULL };
+    char *envp[] = {
+        (char *)"TERMINUS_ROOT_EXEC=1",
+        docsEnv,
+        (char *)"HOME=/var/mobile",
+        (char *)"TMPDIR=/var/mobile/tmp",
+        (char *)"PATH=/usr/bin:/bin:/usr/sbin:/sbin:/var/jb/usr/bin:/var/jb/bin",
+        (char *)"TERMINUS_DEBUG_SERVER=1",
+        NULL
+    };
+    for (int i = 3; i < 1024; i++) {
+        if (i != fd) close(i);
+    }
+    close(fd);
+    execve(request.path, argv, envp);
+    return -1;
+}
+
 int main(int argc, char * argv[]) {
     if (argc >= 2 && !strcmp(argv[1], "--terminus-exec-helper")) {
         // Fresh helper process: wait for the parent's exec request on fd 3,
         // then re-exec this binary with the root environment.
-        int helperResult = terminus_root_exec_helper_main(3);
+        int helperResult = TerminusAppExecHelperMain(3);
         return helperResult < 0 ? 20 : 0;
     }
     const char *rootExec = getenv("TERMINUS_ROOT_EXEC");
