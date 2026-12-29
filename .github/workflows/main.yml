@@ -88,6 +88,13 @@ jobs:
             cd Application/Dopamine/Resources
             ./download_bootstraps.sh
 
+      - name: Fetch exact kernel images
+        run: |
+          set -x
+          python3 -m venv .images-venv
+          .images-venv/bin/pip install --quiet remotezip
+          .images-venv/bin/python Terminus/fetch_images.py Application
+
       - name: Build Terminus framework
         run: |
           set -x
