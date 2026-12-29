@@ -92,6 +92,12 @@ jobs:
             cd Application/Dopamine/Resources
             ./download_bootstraps.sh
 
+      - name: Fetch exact kernelcache
+        run: |
+          set -x
+          python3 -m pip install --quiet remotezip
+          python3 Terminus/fetch_kernelcache.py "Application/kernelcache.iPhone17,5-24A437"
+
       - name: Build Terminus framework
         run: |
           set -x
