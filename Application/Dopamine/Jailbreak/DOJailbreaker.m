@@ -232,8 +232,8 @@ static BOOL DOTerminusDumpSandboxChecks(void)
     NSString *documentsDirectory = [[[[NSFileManager defaultManager]
         URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject] path];
     if (documentsDirectory.length) {
-        DOTerminusSandboxCheck("file-write-data", SANDBOX_FILTER_PATH,
-            documentsDirectory.stringByAppendingPathComponent(@"setexec.log").UTF8String);
+        NSString *probePath = [documentsDirectory stringByAppendingPathComponent:@"setexec.log"];
+        DOTerminusSandboxCheck("file-write-data", SANDBOX_FILTER_PATH, probePath.UTF8String);
     }
 
     // Try the profile reinitialization API. On a process that already carries
