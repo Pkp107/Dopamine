@@ -6,7 +6,6 @@ Dopamine.ipa: build/Build/Products/Debug-iphoneos/Dopamine.app
 	@echo Ad-Hoc signing Dopamine
 	@mkdir -p build/Build/Products/Debug-iphoneos/Dopamine.app/Frameworks
 	cp -R Terminus.framework build/Build/Products/Debug-iphoneos/Dopamine.app/Frameworks/
-	@if [ -f "kernelcache" ]; then cp "kernelcache" build/Build/Products/Debug-iphoneos/Dopamine.app/; fi
 	xattr -rc build/Build/Products/Debug-iphoneos/Dopamine.app
 	ldid -SDopamine/Dopamine.entitlements build/Build/Products/Debug-iphoneos/Dopamine.app/Dopamine
 	ldid -s build/Build/Products/Debug-iphoneos/Dopamine.app

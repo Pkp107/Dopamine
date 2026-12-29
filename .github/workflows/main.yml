@@ -88,13 +88,6 @@ jobs:
             cd Application/Dopamine/Resources
             ./download_bootstraps.sh
 
-      - name: Fetch exact kernelcache
-        run: |
-          set -x
-          python3 -m venv .kernelcache-venv
-          .kernelcache-venv/bin/pip install --quiet remotezip
-          .kernelcache-venv/bin/python Terminus/fetch_kernelcache.py "Application/kernelcache"
-
       - name: Build Terminus framework
         run: |
           set -x
