@@ -261,6 +261,61 @@ static BOOL DOTerminusDumpSandboxChecks(void)
     return execAllowed;
 }
 
+// SPTM tracks a frame type for every physical page it manages. Comparing the
+// type of a kernel-collection page (__DATA_CONST) with known-writable pages
+// (proc, __DATA) and known read-only pages (ucred/label RO zones) tells us
+// whether the physical aperture can write the sandbox policy configuration
+// directly or whether it is held read-only by SPTM.
+static void DOTerminusLogSPTMFrame(const char *name, uint64_t va)
+{
+    if (!va) {
+        DOTerminusLog(@"sptm-frame: %s unavailable", name);
+        return;
+    }
+    uint64_t pa = kvtophys(va);
+    if (!pa) {
+        DOTerminusLog(@"sptm-frame: %s va %#llx has no pa", name, va);
+        return;
+    }
+    uint64_t frame = pa_to_sptm_frame(pa);
+    if (!frame) {
+        DOTerminusLog(@"sptm-frame: %s va %#llx pa %#llx has no frame", name, va, pa);
+        return;
+    }
+    uint32_t typeOffset = koffsetof(sptm_frame, type);
+    uint8_t type = kread8(frame + typeOffset);
+    uint32_t level = kread32(frame + koffsetof(sptm_frame, level));
+    uint32_t nested = kread32(frame + koffsetof(sptm_frame, nested_refcnt));
+    uint32_t refs = kread32(frame + koffsetof(sptm_frame, mapping_refcnt));
+    DOTerminusLog(@"sptm-frame: %s va %#llx pa %#llx pidx %#llx frame %#llx type %u level %u nested %u refs %u",
+        name, va, pa, pa_index(pa), frame, type, level, nested, refs);
+}
+
+static void DOTerminusDumpSPTMFrames(void)
+{
+    uint64_t proc = proc_self();
+    uint64_t procRo = proc ? kread_ptr(proc + koffsetof(proc, proc_ro)) : 0;
+    uint64_t ucred = procRo ? kread_ptr(procRo + koffsetof(proc_ro, ucred)) : 0;
+    uint64_t label = ucred ? kread_ptr(ucred + koffsetof(ucred, label)) : 0;
+    uint64_t slide = gSystemInfo.kernelConstant.slide;
+
+    DOTerminusLog(@"sptm-frame: frame_table=%#llx frame_type_off=%u descriptor_size=%u vm_first_phys=%#llx",
+        kread64(ksymbol(libsptm_frame_table)),
+        koffsetof(sptm_frame, type),
+        gSystemInfo.kernelStruct.sptm_frame_type_descriptor.struct_size,
+        kread64(ksymbol(vm_first_phys)));
+
+    DOTerminusLogSPTMFrame("kernel-text", gSystemInfo.kernelConstant.base);
+    DOTerminusLogSPTMFrame("kernel-data", ksymbol(allproc));
+    DOTerminusLogSPTMFrame("mac_proc_enforce", 0xfffffff00b7281bcULL + slide);
+    DOTerminusLogSPTMFrame("sandbox-conf", 0xfffffff0083c4a78ULL + slide);
+    DOTerminusLogSPTMFrame("sandbox-ops", 0xfffffff0083c4000ULL + slide);
+    DOTerminusLogSPTMFrame("sandbox-slot", 0xfffffff0083c3fe4ULL + slide);
+    DOTerminusLogSPTMFrame("proc", proc);
+    DOTerminusLogSPTMFrame("ucred", ucred);
+    DOTerminusLogSPTMFrame("label", label);
+}
+
 // proc_allow_all_syscalls() writes straight to the syscall-mask buffers; on
 // SPTM the mask pages are protected (the 3dd0fac run panicked in sb_filter).
 // Check the aperture mapping first and only fill masks that are actually RW.
@@ -958,6 +1013,7 @@ void *boomerang_server(struct boomerang_info *info)
         DOTerminusDumpKernelSandboxState();
         terminusExecAllowed = DOTerminusDumpSandboxChecks();
         terminusForkAllowed = gDOTerminusSandboxForkAllowed;
+        DOTerminusDumpSPTMFrames();
         if (geteuid() != 0) {
             DOTerminusTryClearSyscallMasks();
             DOTerminusDumpKernelSandboxState();
