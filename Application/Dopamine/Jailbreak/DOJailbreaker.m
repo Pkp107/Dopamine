@@ -1930,8 +1930,17 @@ void *boomerang_server(struct boomerang_info *info)
     [[DOUIManager sharedInstance] sendLog:DOLocalizedString(@"Initializing Environment") debug:NO];
     *errOut = [self injectLaunchdHook];
     if (*errOut) {
-        [self cleanUpPostExploitation];
-        return;
+        if ([self usingTerminusExploit] && getenv("TERMINUS_ROOT_EXEC")) {
+            // The launchd hook needs a userspace-carrier handoff Terminus does
+            // not have; keep going into protection/bootstrap finalisation so
+            // the on-disk jailbreak (packages, Sileo) is installed regardless.
+            DOTerminusLog([NSString stringWithFormat:@"stage: launchd hook failed (%@); continuing", (*errOut).localizedDescription]);
+            *errOut = nil;
+        }
+        else {
+            [self cleanUpPostExploitation];
+            return;
+        }
     }
     
     // After the launchd hook is initialized, we need to make the app believe the device is jailbroken
