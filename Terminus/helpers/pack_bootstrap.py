@@ -206,15 +206,19 @@ def pack_sileo(packer, repo):
         if not name.startswith(prefix):
             continue
         rel = name[len(prefix):]
+        if rel == "Sileo" or rel == "giveMeRoot" or rel.startswith("_CodeSignature/"):
+            # The two Mach-Os are packed separately (dev-signed); a signature
+            # directory would belong to the original ad-hoc binaries.
+            if rel == "Sileo":
+                sileo_bin = tf.extractfile(m).read()
+            elif rel == "giveMeRoot":
+                gm_bin = tf.extractfile(m).read()
+            continue
         out = os.path.join(dst_root, rel)
         os.makedirs(os.path.dirname(out), exist_ok=True)
         data = tf.extractfile(m).read()
         with open(out, "wb") as f:
             f.write(data)
-        if rel == "Sileo":
-            sileo_bin = data
-        elif rel == "giveMeRoot":
-            gm_bin = data
     if sileo_bin and gm_bin:
         ps = patch_sileo(sileo_bin)
         pg = patch_givemeroot(gm_bin)
