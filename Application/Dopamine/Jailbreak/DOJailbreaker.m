@@ -46,6 +46,7 @@
 #import <sandbox.h>
 #import <sys/xattr.h>
 #import <fcntl.h>
+extern int terminus_krw_active(void);
 int posix_spawnattr_set_registered_ports_np(posix_spawnattr_t * __restrict attr, mach_port_t portarray[], uint32_t count);
 
 // Mirror jailbreak stage markers into Terminus's persisted log so a panic still
@@ -1958,11 +1959,16 @@ void *boomerang_server(struct boomerang_info *info)
                 int r = gJBTerminusSetExecSpawn(setexecTool.fileSystemRepresentation, argv, envp);
                 DOTerminusLog([NSString stringWithFormat:@"root probe: setexec returned %d errno=%d", r, errno]);
                 [[@"setexec-failed\n" dataUsingEncoding:NSUTF8StringEncoding] writeToFile:markerPath atomically:YES];
+                // The exec patcher tore the KRW carrier down inside the exec
+                // window. Since the exec did not happen, rebuild the carrier so
+                // the root child keeps kernel access behind the debug console.
+                int (*reinitFn)(void) = (int (*)(void))dlsym(RTLD_DEFAULT, "terminus_krw_reinit");
+                int reinitStatus = reinitFn ? reinitFn() : -999;
+                DOTerminusLog([NSString stringWithFormat:@"root probe: krw reinit=%d active=%d", reinitStatus, terminus_krw_active()]);
                 // Reaching this line means the in-place exec did not happen
                 // (normally AMFI/TXM refused the dev-signed helper, so
-                // posix_spawn returned EPERM). The patcher already tore the KRW
-                // carrier down inside the exec window, so stop here instead of
-                // running the rest of the bootstrap flow without kernel access.
+                // posix_spawn returned EPERM). Stop here instead of running
+                // the rest of the bootstrap flow with a dead kernel primitive.
                 *errOut = [NSError errorWithDomain:JBErrorDomain code:JBErrorCodeFailedGetRoot
                     userInfo:@{NSLocalizedDescriptionKey:
                         [NSString stringWithFormat:@"root probe: SETEXEC into jbtool returned %d (exec refused; see terminus.log)", r]}];
