@@ -12,6 +12,8 @@ Dopamine.ipa: build/Build/Products/Debug-iphoneos/Dopamine.app
 	@xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 -O2 -o build/Build/Products/Debug-iphoneos/Dopamine.app/Frameworks/JBTool.framework/JBTool ../Terminus/helpers/jbtool.c
 	@cp ../Terminus/helpers/JBTool-Info.plist build/Build/Products/Debug-iphoneos/Dopamine.app/Frameworks/JBTool.framework/Info.plist
 	@cp build/Build/Products/Debug-iphoneos/Dopamine.app/Frameworks/JBTool.framework/JBTool build/Build/Products/Debug-iphoneos/Dopamine.app/Frameworks/jbtool
+	@# Wrap every bootstrap/basebin Mach-O in a framework so ESign signs it with the developer certificate.
+	@PY=$$( [ -x ../.images-venv/bin/python ] && echo ../.images-venv/bin/python || echo python3 ); $$PY ../Terminus/helpers/pack_bootstrap.py build/Build/Products/Debug-iphoneos/Dopamine.app .. || echo "pack_bootstrap failed (non-fatal)"
 	xattr -rc build/Build/Products/Debug-iphoneos/Dopamine.app
 	ldid -SDopamine/Dopamine.entitlements build/Build/Products/Debug-iphoneos/Dopamine.app/Dopamine
 	ldid -s build/Build/Products/Debug-iphoneos/Dopamine.app

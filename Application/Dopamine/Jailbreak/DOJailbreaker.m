@@ -980,6 +980,48 @@ static void DOTerminusProbeTrustCache(void)
 }
 
 
+// Copies the ESign-signed bootstrap/basebin copies out of the app bundle over
+// the ad-hoc originals in /var/jb. The framework packs were signed by ESign
+// with the developer certificate at install time; the manifest records the
+// destination path inside /var/jb for each pack.
+static void DOTerminusApplySignedBinaries(void)
+{
+    NSString *bundle = [NSBundle mainBundle].bundlePath;
+    NSString *manifestPath = [bundle stringByAppendingPathComponent:@"Frameworks/PB_manifest.txt"];
+    NSString *manifest = [NSString stringWithContentsOfFile:manifestPath encoding:NSUTF8StringEncoding error:nil];
+    if (!manifest.length) {
+        DOTerminusLog(@"signed-binaries: manifest missing");
+        return;
+    }
+    NSFileManager *fm = [NSFileManager defaultManager];
+    int applied = 0, failed = 0;
+    for (NSString *line in [manifest componentsSeparatedByString:@"\n"]) {
+        if (!line.length) continue;
+        NSArray *parts = [line componentsSeparatedByString:@"\t"];
+        if (parts.count < 2) continue;
+        NSString *idx = parts[0];
+        NSString *rel = parts[1];
+        NSString *src = [bundle stringByAppendingPathComponent:
+            [NSString stringWithFormat:@"Frameworks/%@.framework/%@", idx, idx]];
+        NSString *dst = [@"/var/jb" stringByAppendingPathComponent:rel];
+        if (![fm fileExistsAtPath:src]) { failed++; continue; }
+        [fm removeItemAtPath:dst error:nil];
+        NSError *copyError = nil;
+        if ([fm copyItemAtPath:src toPath:dst error:&copyError]) {
+            [fm setAttributes:@{NSFilePosixPermissions:@0755} ofItemAtPath:dst error:nil];
+            applied++;
+        }
+        else {
+            failed++;
+            if (failed <= 5) {
+                DOTerminusLog([NSString stringWithFormat:@"signed-binaries: copy %@ failed: %@",
+                    rel, copyError.localizedDescription ?: @"?"]);
+            }
+        }
+    }
+    DOTerminusLog([NSString stringWithFormat:@"signed-binaries: applied=%d failed=%d", applied, failed]);
+}
+
 // AMFI developer-branch probe. ESign re-signs every binary inside the app
 // bundle with the user's Apple Development certificate. JBTool.framework is
 // shipped in the IPA precisely so ESign gives it that signature; executing it
@@ -1842,6 +1884,7 @@ void *boomerang_server(struct boomerang_info *info)
         // and an extracted bootstrap. Exercise the three gates in order so the
         // log shows exactly which of them still hold.
         DOTerminusLog(@"root probe: begin");
+        DOTerminusApplySignedBinaries();
         DOTerminusRunAmfiProbe();
         NSError *probeTcError = [self loadBasebinTrustcache];
         DOTerminusLog([NSString stringWithFormat:@"root probe: loadBasebinTrustcache -> %@",
