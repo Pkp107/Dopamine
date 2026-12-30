@@ -499,7 +499,10 @@ static void DOTerminusLogSBXReadTest(void)
         "/private/var/db/com.apple.xpc.launchd/disabled.plist",
         "/usr/bin/id",
         "/private/var/mobile/Library/Preferences",
-        "/System/Library/LaunchDaemons"
+        "/System/Library/LaunchDaemons",
+        "/bin/sh",
+        "/bin/ls",
+        "/bin/ps"
     };
     for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
         errno = 0;
@@ -530,6 +533,7 @@ static void DOTerminusPublishTmpBreadcrumbs(NSString *tag)
     NSArray<NSArray<NSString *> *> *files = @[
         @[ @"/private/var/tmp/terminus.root.enter", @"terminus.root.enter" ],
         @[ @"/private/var/tmp/terminus.log", @"terminus.tmp.prev.log" ],
+        @[ @"/private/var/tmp/terminus.sh.out", @"terminus.sh.prev.out" ],
     ];
     for (NSArray<NSString *> *pair in files) {
         NSData *data = [NSData dataWithContentsOfFile:pair[0]];
@@ -1890,6 +1894,46 @@ void *boomerang_server(struct boomerang_info *info)
             // release the root child. Pre-create the go marker it waits for.
             NSString *goPath = [docsPath stringByAppendingPathComponent:@"terminus.root.go"];
             [[@"go\n" dataUsingEncoding:NSUTF8StringEncoding] writeToFile:goPath atomically:YES];
+
+            // Diagnostic mode (Info.plist TerminusSetExecShell): SETEXEC a
+            // platform-signed shell instead of re-executing the app binary.
+            // This isolates whether the in-place setuid-root transition itself
+            // survives, independent of the app's own dev-signed image.
+            BOOL shellProbe = [[[NSBundle mainBundle] objectForInfoDictionaryKey:@"TerminusSetExecShell"] boolValue];
+            if (shellProbe) {
+                NSString *outPath = [docsPath stringByAppendingPathComponent:@"terminus.sh.out"];
+                NSString *tmpPath = @"/private/var/tmp/terminus.sh.out";
+                NSString *script = [NSString stringWithFormat:
+                    @"echo shell-start uid=$(id -u 2>/dev/null) euid=$(id -u 2>/dev/null) > '%@' 2>&1; "
+                    "id >> '%@' 2>&1; "
+                    "echo --- paths >> '%@' 2>&1; "
+                    "ls -la /bin/sh /bin/bash /bin/ls /usr/bin/id 2>&1 >> '%@'; "
+                    "echo --- tmp >> '%@' 2>&1; "
+                    "touch /private/var/tmp/terminus.sh.root 2>/dev/null && echo tmp_write_ok >> '%@' 2>&1 || echo tmp_write_fail >> '%@' 2>&1; "
+                    "echo --- varjb >> '%@' 2>&1; "
+                    "touch /var/jb/.root_probe 2>/dev/null && echo varjb_write_ok >> '%@' 2>&1 || echo varjb_write_absent >> '%@' 2>&1; "
+                    "echo --- parentlog >> '%@' 2>&1; "
+                    "tail -6 /private/var/tmp/terminus.log >> '%@' 2>&1; "
+                    "cp '%@' '%@' 2>/dev/null; "
+                    "echo shell-done >> '%@' 2>&1",
+                    outPath, outPath, outPath, outPath, outPath, outPath, outPath, outPath,
+                    outPath, outPath, outPath, outPath, outPath, tmpPath];
+                char *setexecArgv[] = { (char *)"/bin/sh", (char *)"-c", (char *)script.UTF8String, NULL };
+                char *setexecEnvp[] = {
+                    (char *)"TERMINUS_ROOT_EXEC=1",
+                    (char *)docsEnv.UTF8String,
+                    (char *)"HOME=/var/root",
+                    (char *)"TMPDIR=/var/tmp",
+                    (char *)"PATH=/usr/bin:/bin:/usr/sbin:/sbin",
+                    NULL
+                };
+                DOTerminusLog(@"stage: SPTM-safe root setexec SHELL probe -> %s", "/bin/sh");
+                int shellResult = gJBTerminusSetExecSpawn("/bin/sh", setexecArgv, setexecEnvp);
+                *errOut = [NSError errorWithDomain:JBErrorDomain code:JBErrorCodeFailedGetRoot
+                    userInfo:@{NSLocalizedDescriptionKey:
+                        [NSString stringWithFormat:@"Terminus setexec shell probe failed (%d)", shellResult]}];
+                return;
+            }
             char *setexecArgv[] = { (char *)appPath.fileSystemRepresentation, NULL };
             char *setexecEnvp[] = {
                 (char *)"TERMINUS_ROOT_EXEC=1",
