@@ -46,7 +46,6 @@
 #import <sandbox.h>
 #import <sys/xattr.h>
 #import <fcntl.h>
-extern int terminus_krw_active(void);
 int posix_spawnattr_set_registered_ports_np(posix_spawnattr_t * __restrict attr, mach_port_t portarray[], uint32_t count);
 
 // Mirror jailbreak stage markers into Terminus's persisted log so a panic still
@@ -1963,8 +1962,9 @@ void *boomerang_server(struct boomerang_info *info)
                 // window. Since the exec did not happen, rebuild the carrier so
                 // the root child keeps kernel access behind the debug console.
                 int (*reinitFn)(void) = (int (*)(void))dlsym(RTLD_DEFAULT, "terminus_krw_reinit");
+                int (*activeFn)(void) = (int (*)(void))dlsym(RTLD_DEFAULT, "terminus_krw_active");
                 int reinitStatus = reinitFn ? reinitFn() : -999;
-                DOTerminusLog([NSString stringWithFormat:@"root probe: krw reinit=%d active=%d", reinitStatus, terminus_krw_active()]);
+                DOTerminusLog([NSString stringWithFormat:@"root probe: krw reinit=%d active=%d", reinitStatus, activeFn ? activeFn() : -1]);
                 // Reaching this line means the in-place exec did not happen
                 // (normally AMFI/TXM refused the dev-signed helper, so
                 // posix_spawn returned EPERM). Stop here instead of running
