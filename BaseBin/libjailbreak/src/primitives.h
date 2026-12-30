@@ -80,6 +80,14 @@ extern jb_terminus_root_exec_t gJBTerminusRootExec;
 typedef int (*jb_terminus_setexec_spawn_t)(const char *executablePath, char *const argv[], char *const envp[]);
 extern jb_terminus_setexec_spawn_t gJBTerminusSetExecSpawn;
 
+// Optional stdout/stderr redirect for the next POSIX_SPAWN_SETEXEC image.
+// The file actions are installed before the gate action, while the fake vfs
+// context still carries the caller's own (sandbox-escaped) credential, so a
+// path in the app container is writable. Must be set before the spawn; pass
+// NULL to clear.
+typedef void (*jb_terminus_setexec_redirect_t)(const char *path);
+extern jb_terminus_setexec_redirect_t gJBTerminusSetExecRedirect;
+
 // Returns 1 when a kernel store to `va` through the active Terminus write
 // route (direct carrier or physical aperture) is backed by a writable EL1 PTE.
 // TXM/SPTM-protected frames return 0 so callers can skip the write instead of

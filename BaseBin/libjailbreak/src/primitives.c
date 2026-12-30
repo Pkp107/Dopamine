@@ -14,6 +14,7 @@ struct kernel_primitives gPrimitives = { 0 };
 jb_phys_write_install_t gJBTerminusInstallPhysWrite = NULL;
 jb_terminus_root_exec_t gJBTerminusRootExec = NULL;
 jb_terminus_setexec_spawn_t gJBTerminusSetExecSpawn = NULL;
+jb_terminus_setexec_redirect_t gJBTerminusSetExecRedirect = NULL;
 jb_terminus_write_safe_t gJBTerminusWriteIsSafe = NULL;
 jb_terminus_direct_kwrite_t gJBTerminusDirectKwrite = NULL;
 jb_terminus_direct_safe_t gJBTerminusWriteIsSafeDirect = NULL;

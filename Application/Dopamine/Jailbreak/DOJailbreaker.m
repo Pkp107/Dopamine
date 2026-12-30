@@ -493,6 +493,8 @@ static BOOL DOTerminusVerifySandboxEscape(const char *tag)
     return YES;
 }
 
+static void DOTerminusListDirectory(const char *path);
+
 static void DOTerminusLogSBXReadTest(void)
 {
     const char *paths[] = {
@@ -502,7 +504,10 @@ static void DOTerminusLogSBXReadTest(void)
         "/System/Library/LaunchDaemons",
         "/bin/sh",
         "/bin/ls",
-        "/bin/ps"
+        "/bin/ps",
+        "/usr/libexec/launchd",
+        "/usr/libexec/amfid",
+        "/usr/bin/env"
     };
     for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
         errno = 0;
@@ -516,6 +521,30 @@ static void DOTerminusLogSBXReadTest(void)
             paths[i], r, se, r == 0 ? st.st_mode : 0, r == 0 ? st.st_uid : 0, fd, oe);
         if (fd >= 0) close(fd);
     }
+    DOTerminusListDirectory("/bin");
+    DOTerminusListDirectory("/usr/bin");
+    DOTerminusListDirectory("/usr/libexec");
+    DOTerminusListDirectory("/var/jb");
+}
+
+// After the seeded "/" extension is held, enumerate the platform binaries that
+// actually exist on iOS 27 (there is no /bin/sh or /bin/ls). Used to pick
+// SETEXEC probe targets and to see whether a bootstrap tree is present.
+static void DOTerminusListDirectory(const char *path)
+{
+    NSError *error = nil;
+    NSArray<NSString *> *items = [[NSFileManager defaultManager]
+        contentsOfDirectoryAtPath:[NSString stringWithUTF8String:path] error:&error];
+    if (!items) {
+        DOTerminusLog(@"lsdir: %s failed: %@", path,
+            error.localizedDescription ?: @"(nil)");
+        return;
+    }
+    NSUInteger limit = MIN(items.count, (NSUInteger)80);
+    NSArray<NSString *> *head = [items subarrayWithRange:NSMakeRange(0, limit)];
+    DOTerminusLog(@"lsdir: %s count=%lu shown=%lu [%@]", path,
+        (unsigned long)items.count, (unsigned long)limit,
+        [head componentsJoinedByString:@","]);
 }
 
 // A SETEXEC'd image can end up with a sandbox label that cannot write the app
@@ -1895,48 +1924,37 @@ void *boomerang_server(struct boomerang_info *info)
             NSString *goPath = [docsPath stringByAppendingPathComponent:@"terminus.root.go"];
             [[@"go\n" dataUsingEncoding:NSUTF8StringEncoding] writeToFile:goPath atomically:YES];
 
-            // Diagnostic mode (Info.plist TerminusSetExecShell): SETEXEC a
-            // platform-signed shell instead of re-executing the app binary.
-            // This isolates whether the in-place setuid-root transition itself
-            // survives, independent of the app's own dev-signed image.
-            BOOL shellProbe = [[[NSBundle mainBundle] objectForInfoDictionaryKey:@"TerminusSetExecShell"] boolValue];
-            if (shellProbe) {
-                NSString *outPath = [docsPath stringByAppendingPathComponent:@"terminus.sh.out"];
-                NSString *tmpPath = @"/private/var/tmp/terminus.sh.out";
-                NSString *bundlePath = [NSBundle mainBundle].bundlePath;
-                NSString *jbtoolPath = [bundlePath stringByAppendingPathComponent:@"Frameworks/JBTool.framework/JBTool"];
-                NSString *jbtoolOut = [docsPath stringByAppendingPathComponent:@"jbtool.out"];
-                NSString *script = [NSString stringWithFormat:
-                    @"O='%@'; T='%@'; "
-                    "L(){ printf '%%s\\n' \"$*\" >> \"$O\" 2>/dev/null; printf '%%s\\n' \"$*\" >> \"$T\" 2>/dev/null; }; "
-                    "R(){ C=$(\"$@\" 2>&1); RC=$?; L \"$C\"; L \"rc=$RC\"; return $RC; }; "
-                    "L \"shell-start\"; "
-                    "R id; "
-                    "L \"--- uname\"; R uname -a; "
-                    "L \"--- paths\"; R ls -la /bin/sh /bin/ls /usr/bin/id; "
-                    "L \"--- rootwrite\"; "
-                    "if touch /private/var/tmp/terminus.sh.root 2>/dev/null; then L tmp_write_ok; else L tmp_write_fail; fi; "
-                    "if mkdir -p /var/jb 2>/dev/null && touch /var/jb/.root_probe 2>/dev/null; then L varjb_write_ok; else L varjb_write_absent; fi; "
-                    "L \"--- jbtool\"; R ls -la '%@'; "
-                    "C=$(\"%@\" \"%@\" 2>&1); JRC=$?; L \"jbtool_rc=$JRC\"; L \"$C\"; "
-                    "if [ -f '%@' ]; then C=$(cat '%@' 2>&1); L \"jbtool.out: $C\"; fi; "
-                    "L \"--- parentlog\"; C=$(tail -6 /private/var/tmp/terminus.log 2>&1); L \"$C\"; "
-                    "L \"shell-done\"",
-                    outPath, tmpPath, jbtoolPath, jbtoolPath, jbtoolOut, jbtoolOut, jbtoolOut];
-                char *setexecArgv[] = { (char *)"/bin/sh", (char *)"-c", (char *)script.UTF8String, NULL };
-                char *setexecEnvp[] = {
-                    (char *)"TERMINUS_ROOT_EXEC=1",
+            // Diagnostic mode (Info.plist TerminusSetExecPs): SETEXEC a
+            // platform binary with stdout/stderr redirected into Documents.
+            // iOS 27 has no /bin/sh or /bin/ls; /bin/ps exists (and is already
+            // setuid root), so a ps run proves both that the in-place setuid
+            // exec survives and which uid the new image got. The redirect file
+            // actions run before the gate, while the fake context still holds
+            // our own escaped credential, so the container path is writable.
+            BOOL psProbe = [[[NSBundle mainBundle] objectForInfoDictionaryKey:@"TerminusSetExecPs"] boolValue];
+            if (psProbe) {
+                NSString *outPath = [docsPath stringByAppendingPathComponent:@"terminus.ps.out"];
+                [[NSFileManager defaultManager] removeItemAtPath:outPath error:nil];
+                char *psArgv[] = {
+                    (char *)"/bin/ps",
+                    (char *)"-A",
+                    (char *)"-o",
+                    (char *)"uid,pid,ppid,comm",
+                    NULL
+                };
+                char *psEnvp[] = {
                     (char *)docsEnv.UTF8String,
-                    (char *)"HOME=/var/root",
-                    (char *)"TMPDIR=/var/tmp",
                     (char *)"PATH=/usr/bin:/bin:/usr/sbin:/sbin",
                     NULL
                 };
-                DOTerminusLog(@"stage: SPTM-safe root setexec SHELL probe -> %s", "/bin/sh");
-                int shellResult = gJBTerminusSetExecSpawn("/bin/sh", setexecArgv, setexecEnvp);
+                if (gJBTerminusSetExecRedirect) {
+                    gJBTerminusSetExecRedirect(outPath.fileSystemRepresentation);
+                }
+                DOTerminusLog(@"stage: SPTM-safe root setexec PS probe -> /bin/ps out=%@", outPath);
+                int psResult = gJBTerminusSetExecSpawn("/bin/ps", psArgv, psEnvp);
                 *errOut = [NSError errorWithDomain:JBErrorDomain code:JBErrorCodeFailedGetRoot
                     userInfo:@{NSLocalizedDescriptionKey:
-                        [NSString stringWithFormat:@"Terminus setexec shell probe failed (%d)", shellResult]}];
+                        [NSString stringWithFormat:@"Terminus setexec PS probe failed (%d)", psResult]}];
                 return;
             }
             char *setexecArgv[] = { (char *)appPath.fileSystemRepresentation, NULL };

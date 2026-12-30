@@ -25,7 +25,7 @@
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
-	<key>TerminusSetExecShell</key>
+	<key>TerminusSetExecPs</key>
 	<true/>
 </dict>
 </plist>
