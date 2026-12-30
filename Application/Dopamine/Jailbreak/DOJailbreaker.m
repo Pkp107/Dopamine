@@ -1903,21 +1903,27 @@ void *boomerang_server(struct boomerang_info *info)
             if (shellProbe) {
                 NSString *outPath = [docsPath stringByAppendingPathComponent:@"terminus.sh.out"];
                 NSString *tmpPath = @"/private/var/tmp/terminus.sh.out";
+                NSString *bundlePath = [NSBundle mainBundle].bundlePath;
+                NSString *jbtoolPath = [bundlePath stringByAppendingPathComponent:@"Frameworks/JBTool.framework/JBTool"];
+                NSString *jbtoolOut = [docsPath stringByAppendingPathComponent:@"jbtool.out"];
                 NSString *script = [NSString stringWithFormat:
-                    @"echo shell-start uid=$(id -u 2>/dev/null) euid=$(id -u 2>/dev/null) > '%@' 2>&1; "
-                    "id >> '%@' 2>&1; "
-                    "echo --- paths >> '%@' 2>&1; "
-                    "ls -la /bin/sh /bin/bash /bin/ls /usr/bin/id 2>&1 >> '%@'; "
-                    "echo --- tmp >> '%@' 2>&1; "
-                    "touch /private/var/tmp/terminus.sh.root 2>/dev/null && echo tmp_write_ok >> '%@' 2>&1 || echo tmp_write_fail >> '%@' 2>&1; "
-                    "echo --- varjb >> '%@' 2>&1; "
-                    "touch /var/jb/.root_probe 2>/dev/null && echo varjb_write_ok >> '%@' 2>&1 || echo varjb_write_absent >> '%@' 2>&1; "
-                    "echo --- parentlog >> '%@' 2>&1; "
-                    "tail -6 /private/var/tmp/terminus.log >> '%@' 2>&1; "
-                    "cp '%@' '%@' 2>/dev/null; "
-                    "echo shell-done >> '%@' 2>&1",
-                    outPath, outPath, outPath, outPath, outPath, outPath, outPath, outPath,
-                    outPath, outPath, outPath, outPath, outPath, tmpPath];
+                    @"O='%@'; "
+                    "echo shell-start >> \"$O\" 2>&1; "
+                    "id >> \"$O\" 2>&1; "
+                    "echo --- paths >> \"$O\"; "
+                    "ls -la /bin/sh /bin/ls /usr/bin/id 2>&1 >> \"$O\"; "
+                    "echo --- rootwrite >> \"$O\"; "
+                    "touch /private/var/tmp/terminus.sh.root 2>/dev/null && echo tmp_write_ok >> \"$O\" || echo tmp_write_fail >> \"$O\"; "
+                    "mkdir -p /var/jb 2>/dev/null; touch /var/jb/.root_probe 2>/dev/null && echo varjb_write_ok >> \"$O\" || echo varjb_write_absent >> \"$O\"; "
+                    "echo --- jbtool >> \"$O\"; "
+                    "ls -la '%@' 2>&1 >> \"$O\"; "
+                    "'%@' '%@' >> \"$O\" 2>&1; echo jbtool_rc=$? >> \"$O\"; "
+                    "cat '%@' >> \"$O\" 2>/dev/null; "
+                    "echo --- parentlog >> \"$O\"; "
+                    "tail -6 /private/var/tmp/terminus.log >> \"$O\" 2>&1; "
+                    "cp \"$O\" '%@' 2>/dev/null; "
+                    "echo shell-done >> \"$O\" 2>&1",
+                    outPath, jbtoolPath, jbtoolPath, jbtoolOut, jbtoolOut, tmpPath];
                 char *setexecArgv[] = { (char *)"/bin/sh", (char *)"-c", (char *)script.UTF8String, NULL };
                 char *setexecEnvp[] = {
                     (char *)"TERMINUS_ROOT_EXEC=1",
