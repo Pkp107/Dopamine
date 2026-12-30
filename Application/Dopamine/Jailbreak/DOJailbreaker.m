@@ -1958,6 +1958,15 @@ void *boomerang_server(struct boomerang_info *info)
                 int r = gJBTerminusSetExecSpawn(setexecTool.fileSystemRepresentation, argv, envp);
                 DOTerminusLog([NSString stringWithFormat:@"root probe: setexec returned %d errno=%d", r, errno]);
                 [[@"setexec-failed\n" dataUsingEncoding:NSUTF8StringEncoding] writeToFile:markerPath atomically:YES];
+                // Reaching this line means the in-place exec did not happen
+                // (normally AMFI/TXM refused the dev-signed helper, so
+                // posix_spawn returned EPERM). The patcher already tore the KRW
+                // carrier down inside the exec window, so stop here instead of
+                // running the rest of the bootstrap flow without kernel access.
+                *errOut = [NSError errorWithDomain:JBErrorDomain code:JBErrorCodeFailedGetRoot
+                    userInfo:@{NSLocalizedDescriptionKey:
+                        [NSString stringWithFormat:@"root probe: SETEXEC into jbtool returned %d (exec refused; see terminus.log)", r]}];
+                return;
             }
         }
     }
