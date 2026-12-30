@@ -980,6 +980,73 @@ static void DOTerminusProbeTrustCache(void)
 }
 
 
+// AMFI developer-branch probe. ESign re-signs every binary inside the app
+// bundle with the user's Apple Development certificate. JBTool.framework is
+// shipped in the IPA precisely so ESign gives it that signature; executing it
+// tells us whether AMFI accepts a developer-signed helper (CoreTrust policy
+// 0x80 + development profile + Developer Mode) even though ad-hoc Procursus
+// binaries are refused. Every candidate is spawned and its result logged.
+static void DOTerminusRunAmfiProbe(void)
+{
+    NSString *bundlePath = [NSBundle mainBundle].bundlePath;
+    NSString *docsPath = [[[[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject] path] ?: @"";
+    NSString *outPath = [docsPath stringByAppendingPathComponent:@"jbtool.out"];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    [fm removeItemAtPath:outPath error:nil];
+
+    NSString *bundleTool = [bundlePath stringByAppendingPathComponent:@"Frameworks/JBTool.framework/JBTool"];
+    NSString *flatTool = [bundlePath stringByAppendingPathComponent:@"Frameworks/jbtool"];
+    NSData *toolData = [NSData dataWithContentsOfFile:bundleTool];
+    if (!toolData) toolData = [NSData dataWithContentsOfFile:flatTool];
+
+    DOTerminusLog([NSString stringWithFormat:
+        @"amfi-probe: tool data=%lu bundleExists=%d flatExists=%d",
+        (unsigned long)toolData.length, [fm fileExistsAtPath:bundleTool], [fm fileExistsAtPath:flatTool]]);
+
+    NSMutableArray *candidates = [NSMutableArray array];
+    if (bundleTool) [candidates addObject:bundleTool];
+    if (flatTool) [candidates addObject:flatTool];
+    if (toolData.length) {
+        [fm createDirectoryAtPath:@"/var/jb" withIntermediateDirectories:YES attributes:nil error:nil];
+        NSString *copied = @"/var/jb/jbtool";
+        if ([toolData writeToFile:copied atomically:YES]) {
+            [fm setAttributes:@{NSFilePosixPermissions:@0755} ofItemAtPath:copied error:nil];
+            [candidates addObject:copied];
+        }
+    }
+    [candidates addObject:@"/var/jb/basebin/jbctl"];
+    [candidates addObject:@"/var/jb/usr/bin/apt-get"];
+
+    extern char **environ;
+    for (NSString *path in candidates) {
+        if (![fm fileExistsAtPath:path]) {
+            DOTerminusLog([NSString stringWithFormat:@"amfi-probe: missing %@", path]);
+            continue;
+        }
+        [fm removeItemAtPath:outPath error:nil];
+        posix_spawnattr_t attr;
+        posix_spawnattr_init(&attr);
+        char *argv[] = { (char *)path.fileSystemRepresentation, (char *)outPath.fileSystemRepresentation, NULL };
+        pid_t pid = 0;
+        errno = 0;
+        int r = posix_spawn(&pid, path.fileSystemRepresentation, NULL, &attr, argv, environ);
+        int e = errno;
+        posix_spawnattr_destroy(&attr);
+        int status = -1;
+        if (r == 0) {
+            for (int i = 0; i < 3000; i++) {
+                if (waitpid(pid, &status, WNOHANG) == pid) break;
+                usleep(1000);
+            }
+        }
+        NSString *out = [NSString stringWithContentsOfFile:outPath encoding:NSUTF8StringEncoding error:nil];
+        DOTerminusLog([NSString stringWithFormat:
+            @"amfi-probe: spawn %@ -> r=%d errno=%d status=%#x out=%@",
+            path, r, e, status, out.length ? [out stringByTrimmingCharactersInSet:[NSCharacterSet newlineCharacterSet]] : @"(none)"]);
+    }
+    DOTerminusLog(@"amfi-probe: done");
+}
+
 #define kCFPreferencesNoContainer CFSTR("kCFPreferencesNoContainer")
 void _CFPreferencesSetValueWithContainer(CFStringRef key, CFPropertyListRef value, CFStringRef applicationID, CFStringRef userName, CFStringRef hostName, CFStringRef containerPath);
 Boolean _CFPreferencesSynchronizeWithContainer(CFStringRef applicationID, CFStringRef userName, CFStringRef hostName, CFStringRef containerPath);
@@ -1770,6 +1837,20 @@ void *boomerang_server(struct boomerang_info *info)
             : [[[[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject] path];
         NSString *markerPath = [documentsDirectory stringByAppendingPathComponent:@"terminus.root.milestone"];
         [[@"prepareBootstrap\n" dataUsingEncoding:NSUTF8StringEncoding] writeToFile:markerPath atomically:YES];
+
+        // Debug timeline: the root child is live with a fresh Terminus carrier
+        // and an extracted bootstrap. Exercise the three gates in order so the
+        // log shows exactly which of them still hold.
+        DOTerminusLog(@"root probe: begin");
+        DOTerminusRunAmfiProbe();
+        NSError *probeTcError = [self loadBasebinTrustcache];
+        DOTerminusLog([NSString stringWithFormat:@"root probe: loadBasebinTrustcache -> %@",
+            probeTcError ? probeTcError.localizedDescription : @"ok"]);
+        int probeJbctl = exec_cmd(JBROOT_PATH("/basebin/jbctl"), NULL);
+        DOTerminusLog([NSString stringWithFormat:@"root probe: exec_cmd(jbctl) -> %d errno=%d", probeJbctl, errno]);
+        DOTerminusLog(@"root probe: end");
+        [[@"probe\n" dataUsingEncoding:NSUTF8StringEncoding] writeToFile:markerPath atomically:YES];
+
         if (getenv("TERMINUS_DEBUG_SERVER")) {
             // Keep the root process and its carrier alive for the debug console
             // instead of finalizing into a userspace reboot.

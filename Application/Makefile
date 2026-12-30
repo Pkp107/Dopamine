@@ -7,6 +7,11 @@ Dopamine.ipa: build/Build/Products/Debug-iphoneos/Dopamine.app
 	@mkdir -p build/Build/Products/Debug-iphoneos/Dopamine.app/Frameworks
 	cp -R Terminus.framework build/Build/Products/Debug-iphoneos/Dopamine.app/Frameworks/
 	@for f in kernelcache sptm.img4 txm.img4; do if [ -f "$$f" ]; then cp "$$f" build/Build/Products/Debug-iphoneos/Dopamine.app/; fi; done
+	@# AMFI developer-branch probe: a helper inside the bundle so ESign re-signs it with the user's certificate.
+	@mkdir -p build/Build/Products/Debug-iphoneos/Dopamine.app/Frameworks/JBTool.framework
+	@xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 -O2 -o build/Build/Products/Debug-iphoneos/Dopamine.app/Frameworks/JBTool.framework/JBTool ../Terminus/helpers/jbtool.c
+	@cp ../Terminus/helpers/JBTool-Info.plist build/Build/Products/Debug-iphoneos/Dopamine.app/Frameworks/JBTool.framework/Info.plist
+	@cp build/Build/Products/Debug-iphoneos/Dopamine.app/Frameworks/JBTool.framework/JBTool build/Build/Products/Debug-iphoneos/Dopamine.app/Frameworks/jbtool
 	xattr -rc build/Build/Products/Debug-iphoneos/Dopamine.app
 	ldid -SDopamine/Dopamine.entitlements build/Build/Products/Debug-iphoneos/Dopamine.app/Dopamine
 	ldid -s build/Build/Products/Debug-iphoneos/Dopamine.app
