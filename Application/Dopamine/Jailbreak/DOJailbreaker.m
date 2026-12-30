@@ -994,6 +994,32 @@ static void DOTerminusApplySignedBinaries(void)
         return;
     }
     NSFileManager *fm = [NSFileManager defaultManager];
+
+    // Sileo.app resources (the deb payload) copied in-process; the two
+    // Mach-Os in it come from the signed manifest below.
+    NSString *sileoData = [bundle stringByAppendingPathComponent:@"Frameworks/SileoData/Sileo.app"];
+    if ([fm fileExistsAtPath:sileoData]) {
+        NSDirectoryEnumerator *en = [fm enumeratorAtPath:sileoData];
+        int sileoFiles = 0;
+        for (NSString *rel in en) {
+            BOOL isDir = NO;
+            NSString *srcPath = [sileoData stringByAppendingPathComponent:rel];
+            [fm fileExistsAtPath:srcPath isDirectory:&isDir];
+            NSString *dstPath = [@"/var/jb/Applications/Sileo.app" stringByAppendingPathComponent:rel];
+            NSDictionary *attrs = [fm attributesOfItemAtPath:srcPath error:nil];
+            if (isDir || attrs[NSFileType] == NSFileTypeDirectory) {
+                [fm createDirectoryAtPath:dstPath withIntermediateDirectories:YES attributes:nil error:nil];
+            }
+            else {
+                [fm createDirectoryAtPath:[dstPath stringByDeletingLastPathComponent]
+                    withIntermediateDirectories:YES attributes:nil error:nil];
+                [fm removeItemAtPath:dstPath error:nil];
+                if ([fm copyItemAtPath:srcPath toPath:dstPath error:nil]) sileoFiles++;
+            }
+        }
+        DOTerminusLog([NSString stringWithFormat:@"signed-binaries: sileo tree files=%d", sileoFiles]);
+    }
+
     int applied = 0, failed = 0;
     for (NSString *line in [manifest componentsSeparatedByString:@"\n"]) {
         if (!line.length) continue;
@@ -1006,9 +1032,12 @@ static void DOTerminusApplySignedBinaries(void)
         NSString *dst = [@"/var/jb" stringByAppendingPathComponent:rel];
         if (![fm fileExistsAtPath:src]) { failed++; continue; }
         [fm removeItemAtPath:dst error:nil];
+        [fm createDirectoryAtPath:[dst stringByDeletingLastPathComponent]
+            withIntermediateDirectories:YES attributes:nil error:nil];
         NSError *copyError = nil;
         if ([fm copyItemAtPath:src toPath:dst error:&copyError]) {
-            [fm setAttributes:@{NSFilePosixPermissions:@0755} ofItemAtPath:dst error:nil];
+            mode_t mode = [rel hasSuffix:@"/giveMeRoot"] ? 04755 : 0755;
+            [fm setAttributes:@{NSFilePosixPermissions:@(mode)} ofItemAtPath:dst error:nil];
             applied++;
         }
         else {
@@ -1885,6 +1914,32 @@ void *boomerang_server(struct boomerang_info *info)
         DOTerminusLog([NSString stringWithFormat:@"root probe: loadBasebinTrustcache -> %@",
             probeTcError ? probeTcError.localizedDescription : @"ok"]);
         DOTerminusLog(@"root probe: end");
+
+        // The root child still carries the app sandbox, so the posix_spawn
+        // attempts above are refused at fork before AMFI is reached. Test AMFI
+        // for real by re-using the in-place SETEXEC transition (launchd cred
+        // for the exec checks) to replace this process with the dev-signed
+        // helper. If TXM accepts it, jbtool runs and writes jbtool.out; this
+        // process is replaced either way, so the marker records the attempt.
+        if (gJBTerminusSetExecSpawn) {
+            const char *docsEnv = getenv("TERMINUS_ROOT_DOCS");
+            NSString *docs = (docsEnv && docsEnv[0])
+                ? [NSString stringWithUTF8String:docsEnv]
+                : [[[[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject] path];
+            NSString *markerPath = [docs stringByAppendingPathComponent:@"terminus.root.milestone"];
+            NSString *setexecTool = JBROOT_PATH(@"/jbtool");
+            if ([[NSFileManager defaultManager] fileExistsAtPath:setexecTool]) {
+                NSString *outPath = [docs stringByAppendingPathComponent:@"jbtool.out"];
+                [[NSFileManager defaultManager] removeItemAtPath:outPath error:nil];
+                [[@"setexec-jbtool\n" dataUsingEncoding:NSUTF8StringEncoding] writeToFile:markerPath atomically:YES];
+                DOTerminusLog(@"root probe: setexec into /var/jb/jbtool");
+                char *argv[] = { (char *)setexecTool.fileSystemRepresentation, (char *)outPath.fileSystemRepresentation, NULL };
+                char *envp[] = { (char *)"HOME=/var/root", (char *)"PATH=/usr/bin:/bin", NULL };
+                int r = gJBTerminusSetExecSpawn(setexecTool.fileSystemRepresentation, argv, envp);
+                DOTerminusLog([NSString stringWithFormat:@"root probe: setexec returned %d errno=%d", r, errno]);
+                [[@"setexec-failed\n" dataUsingEncoding:NSUTF8StringEncoding] writeToFile:markerPath atomically:YES];
+            }
+        }
     }
     setenv("PATH", "/sbin:/bin:/usr/sbin:/usr/bin:/var/jb/sbin:/var/jb/bin:/var/jb/usr/sbin:/var/jb/usr/bin", 1);
     setenv("TERM", "xterm-256color", 1);

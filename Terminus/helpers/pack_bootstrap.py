@@ -120,7 +120,112 @@ def main():
     else:
         print("pack_bootstrap: basebin.tar missing")
 
+    # Sileo 2.5.1 from the app's bundled sileo.deb: apply the two iOS 27 fixes
+    # (giveMeRoot path check + Sileo persona-spawn fallback), ship the app tree
+    # as resources and pack the two binaries for ESign signing.
+    pack_sileo(packer, repo)
+
     packer.finish()
+
+
+def read_ar_member(blob, wanted):
+    if blob[:8] != b"!<arch>\n":
+        return None
+    off = 8
+    while off + 60 <= len(blob):
+        hdr = blob[off:off + 60]
+        name = hdr[0:16].decode("ascii", "replace").strip()
+        size = int(hdr[48:58].decode("ascii").strip() or "0")
+        data = blob[off + 60:off + 60 + size]
+        if name.rstrip("/") == wanted:
+            return data
+        off += 60 + size + (size & 1)
+    return None
+
+
+def patch_sileo(blob):
+    if len(blob) != 4539872:
+        return None
+    buf = bytearray(blob)
+    patches = {0x9ea4: bytes.fromhex("667b0b94"), 0x170110: bytes.fromhex("cbe20594")}
+    fallback = bytes.fromhex("00008052")
+    for off, orig in patches.items():
+        if bytes(buf[off:off + 4]) != orig:
+            return None
+        buf[off:off + 4] = fallback
+    return bytes(buf)
+
+
+def patch_givemeroot(blob):
+    if len(blob) != 52336:
+        return None
+    buf = bytearray(blob)
+    old_path = b"/Applications/Sileo.app/Sileo\x00"
+    new_path = b"/var/jb/Applications/Sileo.app/Sileo\x00"
+    path_offset, ref_a, ref_b = 0x4700, 0x4004, 0x40a0
+    if bytes(buf[0x44b4:0x44b4 + len(old_path)]) != old_path:
+        return None
+    if any(buf[path_offset:path_offset + 128]):
+        return None
+    ins = lambda v: (v & ~(0xfff << 10)) | (0x700 << 10)
+    from struct import pack, unpack
+    if unpack("<I", buf[ref_a:ref_a + 4])[0] != 0x9112d000:
+        return None
+    if unpack("<I", buf[ref_b:ref_b + 4])[0] != 0x9112d000:
+        return None
+    buf[ref_a:ref_a + 4] = pack("<I", ins(0x9112d000))
+    buf[ref_b:ref_b + 4] = pack("<I", ins(0x9112d000))
+    buf[path_offset:path_offset + len(new_path)] = new_path
+    return bytes(buf)
+
+
+def pack_sileo(packer, repo):
+    import lzma
+    deb_path = os.path.join(repo, "Application", "Dopamine", "Resources", "sileo.deb")
+    if not os.path.exists(deb_path):
+        print("pack_bootstrap: sileo.deb missing")
+        return
+    with open(deb_path, "rb") as f:
+        blob = f.read()
+    data_xz = read_ar_member(blob, "data.tar.xz")
+    if not data_xz:
+        print("pack_bootstrap: sileo data.tar.xz not found")
+        return
+    tar_bytes = lzma.decompress(data_xz)
+    tf = tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:")
+    dst_root = os.path.join(packer.app, "Frameworks", "SileoData", "Sileo.app")
+    if os.path.exists(os.path.dirname(dst_root)):
+        import shutil
+        shutil.rmtree(os.path.dirname(dst_root))
+    prefix = "var/jb/Applications/Sileo.app/"
+    sileo_bin = gm_bin = None
+    for m in tf:
+        if not m.isfile():
+            continue
+        name = m.name.lstrip("./")
+        if not name.startswith(prefix):
+            continue
+        rel = name[len(prefix):]
+        out = os.path.join(dst_root, rel)
+        os.makedirs(os.path.dirname(out), exist_ok=True)
+        data = tf.extractfile(m).read()
+        with open(out, "wb") as f:
+            f.write(data)
+        if rel == "Sileo":
+            sileo_bin = data
+        elif rel == "giveMeRoot":
+            gm_bin = data
+    if sileo_bin and gm_bin:
+        ps = patch_sileo(sileo_bin)
+        pg = patch_givemeroot(gm_bin)
+        if ps and pg:
+            packer.add("sileo", ps, "Applications/Sileo.app/Sileo")
+            packer.add("givemeroot", pg, "Applications/Sileo.app/giveMeRoot")
+            print("pack_bootstrap: sileo + giveMeRoot patched and packed")
+        else:
+            print("pack_bootstrap: sileo patch mismatch (not packing binaries)")
+    else:
+        print("pack_bootstrap: sileo binaries not found in deb")
 
 
 if __name__ == "__main__":
