@@ -6,6 +6,7 @@
 //
 
 #import "DOJailbreaker.h"
+#import "DOTerminusMCP.h"
 #import "DOEnvironmentManager.h"
 #import "DOExploitManager.h"
 #import "DOUIManager.h"
@@ -1759,6 +1760,25 @@ void *boomerang_server(struct boomerang_info *info)
         return;
     }
 
+    if (DOTerminusMCPEnabled()) {
+        DOTerminusLog(@"mcp: enabled (euid=%d)", geteuid());
+        if (geteuid() != 0) {
+            // uid 501: arm the file sandbox escape in the credential that the
+            // exec transition carries over, then replace this process with the
+            // uid-0 copy of the app (TERMINUS_ROOT_EXEC=1 + TERMINUS_MCP=1).
+            int mcpSbx = DOTerminusSandboxEscape();
+            DOTerminusLog(@"mcp: parent sandbox escape result=%d", mcpSbx);
+            if (mcpSbx == 0) DOTerminusLogSBXReadTest();
+            *errOut = DOMCPRootTransition([NSBundle mainBundle].executablePath);
+            return;
+        }
+        // uid 0 root child: verify the escape, start the MCP server and serve.
+        DOTerminusMCPRunServerInRootChild();
+        *errOut = [NSError errorWithDomain:JBErrorDomain code:JBErrorCodeFailedExploitation
+            userInfo:@{ NSLocalizedDescriptionKey: @"Terminus MCP server stopped (bind/listen failed; see terminus.mcp.log)" }];
+        return;
+    }
+
     BOOL terminusForkAllowed = NO;
     BOOL terminusExecAllowed = NO;
     BOOL terminusAppExecAllowed = NO;
@@ -2638,3 +2658,7 @@ void TerminusDebugServerStart(NSString *logPath)
     }
     close(server);
 }
+
+// Terminus MCP server/tools implementation (included so it can share the
+// file-static Terminus sandbox-escape and KRW helpers above).
+#include "DOTerminusMCP.inc"
