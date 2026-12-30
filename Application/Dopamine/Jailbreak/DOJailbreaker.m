@@ -1656,7 +1656,8 @@ void *boomerang_server(struct boomerang_info *info)
             @"stage: sandbox probe sbx=%d exec_escape=%d fork=%d exec=%d app_exec=%d",
             terminusSBXEscaped, terminusExecEscaped, terminusForkAllowed,
             terminusExecAllowed, terminusAppExecAllowed]);
-        if (!terminusAppExecAllowed) {
+        BOOL canSetExec = (gJBTerminusSetExecSpawn != NULL);
+        if (!terminusAppExecAllowed && !canSetExec) {
             *errOut = [NSError errorWithDomain:JBErrorDomain code:JBErrorCodeFailedGetRoot
                 userInfo:@{NSLocalizedDescriptionKey:
                     [NSString stringWithFormat:@"Terminus sandbox probe: sbx=%d exec_escape=%d fork=%d exec=%d app_exec=%d; log written",
@@ -1705,6 +1706,7 @@ void *boomerang_server(struct boomerang_info *info)
                 (char *)"TMPDIR=/var/tmp",
                 (char *)"PATH=/usr/bin:/bin:/usr/sbin:/sbin:/var/jb/usr/bin:/var/jb/bin",
                 (char *)"TERMINUS_DEBUG_SERVER=1",
+                (char *)"TERMINUS_ROOT_MILESTONE=1",
                 NULL
             };
             DOTerminusLog(@"stage: SPTM-safe root setexec transition");
@@ -1768,6 +1770,12 @@ void *boomerang_server(struct boomerang_info *info)
             : [[[[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject] path];
         NSString *markerPath = [documentsDirectory stringByAppendingPathComponent:@"terminus.root.milestone"];
         [[@"prepareBootstrap\n" dataUsingEncoding:NSUTF8StringEncoding] writeToFile:markerPath atomically:YES];
+        if (getenv("TERMINUS_DEBUG_SERVER")) {
+            // Keep the root process and its carrier alive for the debug console
+            // instead of finalizing into a userspace reboot.
+            *errOut = [NSError errorWithDomain:JBErrorDomain code:JBErrorCodeFailedGetRoot
+                userInfo:@{NSLocalizedDescriptionKey:@"Terminus root milestone; debug console active"}];
+        }
         return;
     }
     setenv("PATH", "/sbin:/bin:/usr/sbin:/usr/bin:/var/jb/sbin:/var/jb/bin:/var/jb/usr/sbin:/var/jb/usr/bin", 1);
