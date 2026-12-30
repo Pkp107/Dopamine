@@ -1630,7 +1630,7 @@ void *boomerang_server(struct boomerang_info *info)
         terminusAppExecAllowed = gDOTerminusAppExecAllowed;
         terminusForkAllowed = gDOTerminusSandboxForkAllowed;
         DOTerminusDumpSPTMFrames();
-        if (geteuid() != 0) {
+        if (geteuid() != 0 || getenv("TERMINUS_ROOT_EXEC")) {
             DOTerminusProbeTrustCache();
             int sbxResult = DOTerminusSandboxEscape();
             DOTerminusLog(@"stage: sbx escape result=%d", sbxResult);
@@ -1693,6 +1693,10 @@ void *boomerang_server(struct boomerang_info *info)
         else if (gJBTerminusSetExecSpawn) {
             NSString *docsPath = [[[[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject] path] ?: @"";
             NSString *docsEnv = [NSString stringWithFormat:@"TERMINUS_ROOT_DOCS=%@", docsPath];
+            // SETEXEC replaces this process, so there is no parent left to
+            // release the root child. Pre-create the go marker it waits for.
+            NSString *goPath = [docsPath stringByAppendingPathComponent:@"terminus.root.go"];
+            [[@"go\n" dataUsingEncoding:NSUTF8StringEncoding] writeToFile:goPath atomically:YES];
             char *setexecArgv[] = { (char *)appPath.fileSystemRepresentation, NULL };
             char *setexecEnvp[] = {
                 (char *)"TERMINUS_ROOT_EXEC=1",
