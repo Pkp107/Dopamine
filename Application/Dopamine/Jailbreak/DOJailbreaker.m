@@ -515,6 +515,33 @@ static void DOTerminusLogSBXReadTest(void)
     }
 }
 
+// A SETEXEC'd image can end up with a sandbox label that cannot write the app
+// container, and the old task dies with the transition, so its breadcrumbs and
+// log tail would otherwise be unreachable. Terminus mirrors both the log and
+// the root-transition markers to /private/var/tmp; once this process holds the
+// escaped read-write "/" extension it can read them back and publish them in
+// Documents, where the Files app can reach them on the next launch.
+static void DOTerminusPublishTmpBreadcrumbs(NSString *tag)
+{
+    NSArray<NSString *> *documents = NSSearchPathForDirectoriesInDomains(
+        NSDocumentDirectory, NSUserDomainMask, YES);
+    if (!documents.count) return;
+    NSString *docs = documents.firstObject;
+    NSArray<NSArray<NSString *> *> *files = @[
+        @[ @"/private/var/tmp/terminus.root.enter", @"terminus.root.enter" ],
+        @[ @"/private/var/tmp/terminus.log", @"terminus.tmp.prev.log" ],
+    ];
+    for (NSArray<NSString *> *pair in files) {
+        NSData *data = [NSData dataWithContentsOfFile:pair[0]];
+        if (!data.length) continue;
+        NSString *destination = [docs stringByAppendingPathComponent:pair[1]];
+        if ([data writeToFile:destination atomically:YES]) {
+            DOTerminusLog(@"tmp breadcrumb %@: %@ (%lu bytes)", tag, pair[1],
+                (unsigned long)data.length);
+        }
+    }
+}
+
 static BOOL DOTerminusPatchExtensionPathToRoot(uint64_t ext, const char *tag)
 {
     uint64_t data = kread_ptr(ext + 0x40);
@@ -1750,6 +1777,9 @@ void *boomerang_server(struct boomerang_info *info)
     uname(&systemInfo);
     NSString *startLog = [NSString stringWithFormat:@"Starting Jailbreak (Model: %s, %@, Configuration: {removeJailbreak=%d, tweakInjection=%d, idownload=%d, appJIT=%d})", systemInfo.machine, NSProcessInfo.processInfo.operatingSystemVersionString, removeJailbreakEnabled, tweaksEnabled, idownloadEnabled, appJITEnabled];
     [[DOUIManager sharedInstance] sendLog:startLog debug:YES];
+    // Surface breadcrumbs dropped to /private/var/tmp by a previous run (the
+    // escaped read-write "/" extension from the last launch may still allow it).
+    DOTerminusPublishTmpBreadcrumbs(@"startup");
     
     *errOut = [self gatherSystemInformation];
     if (*errOut) return;
@@ -1798,6 +1828,7 @@ void *boomerang_server(struct boomerang_info *info)
             if (sbxResult == 0) {
                 terminusSBXEscaped = YES;
                 DOTerminusLogSBXReadTest();
+                DOTerminusPublishTmpBreadcrumbs(@"post-sbx");
             }
             terminusExecEscaped = DOTerminusExecEscape([NSBundle mainBundle].executablePath.fileSystemRepresentation);
             DOTerminusLog(@"stage: exec escape result=%d", terminusExecEscaped);
