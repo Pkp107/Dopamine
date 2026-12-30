@@ -18,6 +18,7 @@
 #import <fcntl.h>
 #import <unistd.h>
 #import <errno.h>
+#import <stdio.h>
 #import <string.h>
 #import <stdlib.h>
 #import <sys/qos.h>
@@ -25,6 +26,49 @@
 static NSString *gTerminusRootChildLogPath = nil;
 
 extern void TerminusDebugServerStart(NSString *logPath);
+
+// Raw, Foundation-free breadcrumb for the SETEXEC root transition. Nothing in
+// the parent or the exec'd image logs between the last image_params write and
+// main(), so this records how far the new image actually got: the constructor
+// runs after dyld finished mapping and initializing, main-enter runs before any
+// ObjC setup. Both /private/var/tmp (needs the escaped sandbox label) and the
+// TERMINUS_ROOT_DOCS container path are tried. Failures are silent by design.
+static void TerminusRootChildRawMarker(const char *stage)
+{
+    const char *rootExec = getenv("TERMINUS_ROOT_EXEC");
+    const char *docs = getenv("TERMINUS_ROOT_DOCS");
+    char line[512];
+    int length = snprintf(line, sizeof(line),
+        "%s pid=%d uid=%d euid=%d rootExec=%s docs=%s\n",
+        stage, getpid(), getuid(), geteuid(),
+        rootExec ? rootExec : "(null)", docs ? docs : "(null)");
+    if (length <= 0) return;
+    size_t lineLength = (size_t)length;
+    if (lineLength >= sizeof(line)) lineLength = sizeof(line) - 1;
+    const char *paths[2] = {
+        "/private/var/tmp/terminus.root.enter",
+        NULL
+    };
+    char docsPath[1200] = {0};
+    if (docs && docs[0]) {
+        snprintf(docsPath, sizeof(docsPath), "%s/terminus.root.enter", docs);
+        paths[1] = docsPath;
+    }
+    for (int index = 0; index < 2; index++) {
+        if (!paths[index]) continue;
+        int fd = open(paths[index], O_WRONLY | O_CREAT | O_APPEND, 0644);
+        if (fd < 0) continue;
+        ssize_t ignored = write(fd, line, lineLength);
+        (void)ignored;
+        close(fd);
+    }
+}
+
+__attribute__((constructor))
+static void TerminusRootChildEarlyMarker(void)
+{
+    TerminusRootChildRawMarker("dyld-init");
+}
 
 static void TerminusRootChildAppendLog(NSString *line)
 {
@@ -109,6 +153,7 @@ static int TerminusAppExecHelperMain(int fd)
 }
 
 int main(int argc, char * argv[]) {
+    TerminusRootChildRawMarker("main-enter");
     if (argc >= 2 && !strcmp(argv[1], "--terminus-exec-helper")) {
         // Fresh helper process: wait for the parent's exec request on fd 3,
         // then re-exec this binary with the root environment.
