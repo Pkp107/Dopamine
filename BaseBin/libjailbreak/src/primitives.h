@@ -87,6 +87,16 @@ extern jb_terminus_setexec_spawn_t gJBTerminusSetExecSpawn;
 typedef int (*jb_terminus_write_safe_t)(uint64_t va);
 extern jb_terminus_write_safe_t gJBTerminusWriteIsSafe;
 
+// Direct carrier write (no physical-aperture alias). Used for SPTM frame type
+// 11 pages (IOSurface/extension data) that are writable via their kernel VA but
+// not via the aperture alias. Returns 0 on success.
+typedef int (*jb_terminus_direct_kwrite_t)(uint64_t va, const void *buf, size_t len);
+extern jb_terminus_direct_kwrite_t gJBTerminusDirectKwrite;
+
+// Same PTE check as gJBTerminusWriteIsSafe but for a direct carrier store.
+typedef int (*jb_terminus_direct_safe_t)(uint64_t va);
+extern jb_terminus_direct_safe_t gJBTerminusWriteIsSafeDirect;
+
 // Persisted logger published by the Terminus framework at exploit_init time.
 typedef void (*jb_terminus_log_t)(const char *line);
 extern jb_terminus_log_t gJBTerminusLogLine;
