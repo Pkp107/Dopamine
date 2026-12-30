@@ -20,6 +20,7 @@
 #import <fnmatch.h>
 #import <regex.h>
 #import <pthread.h>
+#import <signal.h>
 #import <sys/mount.h>
 #import <sys/sysctl.h>
 #import <sys/time.h>
@@ -1906,6 +1907,7 @@ static void DOMCPServeForever(uint16_t port)
     }
     int yes = 1;
     setsockopt(server, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+    setsockopt(server, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
     struct sockaddr_in address = {0};
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = htonl(INADDR_ANY);
@@ -1937,6 +1939,7 @@ static void DOMCPServeForever(uint16_t port)
         }
         int one = 1;
         setsockopt(client, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+        setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
         DOMCPConnArg *argument = malloc(sizeof(DOMCPConnArg));
         if (!argument) { close(client); continue; }
         argument->fd = client;
@@ -2000,6 +2003,7 @@ NSError *DOMCPRootTransition(NSString *appPath)
 
 void DOTerminusMCPRunServerInRootChild(void)
 {
+    signal(SIGPIPE, SIG_IGN);
     gDOMCPLogLock = [NSLock new];
     NSString *docs = DOMCPDocumentsPath();
     gDOMCPLogPath = [docs stringByAppendingPathComponent:@"terminus.mcp.log"];
