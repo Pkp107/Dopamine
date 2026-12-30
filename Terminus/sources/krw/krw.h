@@ -34,6 +34,12 @@ FOUNDATION_EXPORT int krw_init(krw_log_block_t _Nullable logger);
 /// words. Closing that socket first can panic the kernel.
 FOUNDATION_EXPORT int krw_deinit(void);
 
+/// Teardown for an in-flight exec. Restores the socket carrier's kernel queue
+/// words and closes its descriptors without waiting for ANE drain or logging,
+/// then makes the session inactive. Call from the thread that has just
+/// finished its last kernel write and is about to be replaced by an exec.
+FOUNDATION_EXPORT void krw_emergency_shutdown(void);
+
 /// Copies `size` bytes from mapped kernel virtual address `kaddr` into the
 /// caller-owned `output` buffer. The range can be unaligned and can cross
 /// kernel pages. A zero-byte request succeeds without accessing either range.

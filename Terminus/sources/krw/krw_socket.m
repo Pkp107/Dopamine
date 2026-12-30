@@ -189,6 +189,7 @@ typedef struct {
     int fds[2] = {-1, -1};
     uint64_t pageAlias = 0, pagePhysical = 0, selfProc = 0;
     uint64_t socketAddress = 0, savedQueue[6] = {0};
+    uint64_t receiverFileglob = 0, senderFileglob = 0;
     uint64_t scratchAddress = 0, scratchBaseline = 0;
     unsigned setupWrites = 0;
     __block NSString *failure = nil;
@@ -537,6 +538,20 @@ typedef struct {
 
             // The new socket has zero queued bytes, control bytes, and
             // buffer links. Its limits were read before the ANE setup.
+            // Resolve the sender descriptor's fileglob as well: teardown-proof
+            // references are later added to both endpoints' fileglobs.
+            uint64_t sendSlot = 0, sendFileproc = 0, sendFileglob = 0;
+            if (__builtin_mul_overflow((uint64_t)fds[0], 8ULL, &sendSlot) ||
+                __builtin_add_overflow(fileTable, sendSlot, &sendSlot) ||
+                !readPointer(sendSlot, &sendFileproc, @"send fileproc") ||
+                !readPointer(sendFileproc + 0x10, &sendFileglob,
+                             @"send fileglob") ||
+                !IsSocketPreflightPointer(sendFileglob, vaBits)) {
+                failure = @"send descriptor chain is invalid";
+                break;
+            }
+            receiverFileglob = fileglob;
+            senderFileglob = sendFileglob;
             uint64_t flagsAndIdeal = 0, socketDebug = 0;
             if (!readWord(socketAddress + 0xf0, &flagsAndIdeal,
                           @"receive buffer flags") ||
@@ -756,6 +771,8 @@ typedef struct {
             _socket.fds[1] = fds[1];
             _socket.kernelSocket = socketAddress;
             memcpy(_socket.savedQueue, savedQueue, sizeof(savedQueue));
+            _socket.receiverFileglob = receiverFileglob;
+            _socket.senderFileglob = senderFileglob;
             _socket.active = YES;
         } else {
             // This final short send is the ANE-free teardown. Its
@@ -1075,6 +1092,103 @@ typedef struct {
             @"stable socket release failed: %@; fds_closed=%u page_released=%d retained=%d",
             [releaseErrors componentsJoinedByString:@", "], closedCount,
             pageReleased, retained] code:93 error:error];
+    }
+    return YES;
+}
+
+// A POSIX_SPAWN_SETEXEC clone copies this process's file table, and the exec
+// can complete and terminate this task before a teardown thread runs. Add a
+// fixed reference on both endpoints' fileglobals so that closing every copy of
+// the carrier descriptors can never destroy a socket whose receive queue is
+// still forged. The socket is intentionally leaked (a few KB) instead.
+- (BOOL)leakCarrierSocketReferencesWithError:(NSError **)error {
+    if (_socket.refsLeaked) return YES;
+    if (!_socket.active || !_socket.aneStopped || _socket.faulted ||
+        _socket.queueRestored) {
+        return [self fail:@"socket carrier is not in a guardable state"
+                         code:94 error:error];
+    }
+    uint64_t globs[2] = { _socket.senderFileglob, _socket.receiverFileglob };
+    const uint32_t vaBits = (_target.staticKernelBase >> 40) ==
+        UINT64_C(0xffffff) ? 39 : 42;
+    for (unsigned index = 0; index < 2; ++index) {
+        if (!IsSocketPreflightPointer(globs[index], vaBits)) {
+            return [self fail:[NSString stringWithFormat:
+                @"carrier fileglob %u is not a kernel pointer", index]
+                         code:94 error:error];
+        }
+        // struct fileglob: fg_flag (u32) at 0x10, fg_count (os_ref_atomic_t,
+        // raw counter) at 0x14. fg_data at 0x38 was verified during setup.
+        uint64_t flagsAndCount = 0;
+        if (![self socketCarrierReadAtAddress:globs[index] + 0x10
+                                        output:&flagsAndCount
+                                          size:sizeof(flagsAndCount)
+                                         error:error]) return NO;
+        uint32_t count = (uint32_t)(flagsAndCount >> 32);
+        if (count == 0 || count > 0x00ffffffU) {
+            return [self fail:[NSString stringWithFormat:
+                @"carrier fileglob %u has an unexpected refcount %u",
+                index, count] code:94 error:error];
+        }
+        flagsAndCount += (uint64_t)0x40 << 32;
+        if (![self socketCarrierWriteAtAddress:globs[index] + 0x10
+                                         input:&flagsAndCount
+                                          size:sizeof(flagsAndCount)
+                                         error:error]) return NO;
+    }
+    _socket.refsLeaked = YES;
+    return YES;
+}
+
+// Runs immediately after the final image_params write, while the main thread
+// is still inside the exec. No Objective-C allocation, verification or logging:
+// restore the six receive-queue words with the same single send the normal
+// teardown uses, confirm the queue is empty, then release the descriptors.
+- (BOOL)emergencyRestoreAndCloseSocketCarrier {
+    if (!_socket.active) return YES;
+    if (_socket.faulted) return NO;
+    if (!_socket.queueRestored) {
+        if (!_socket.page || _socket.fds[0] < 0 || _socket.fds[1] < 0) {
+            return NO;
+        }
+        KRWSocketMessageHeader *message =
+            (KRWSocketMessageHeader *)((uint8_t *)_socket.page + 0x100);
+        uint64_t finalQueue[6];
+        memcpy(finalQueue, _socket.savedQueue, sizeof(finalQueue));
+        finalQueue[0] = (_socket.savedQueue[0] &
+            UINT64_C(0xffffffff00000000)) |
+            (uint32_t)(0U - (uint32_t)sizeof(finalQueue));
+        message->data = _socket.kernelSocket + 0x70;
+        message->extentData = _socket.kernelSocket + 0x70;
+        message->extentSize = sizeof(finalQueue);
+        message->length = 0;
+        __sync_synchronize();
+        if (send(_socket.fds[0], finalQueue, sizeof(finalQueue),
+                 MSG_DONTWAIT) != (ssize_t)sizeof(finalQueue)) {
+            return NO;
+        }
+        uint8_t unused = 0;
+        if (recv(_socket.fds[1], &unused, 1, MSG_DONTWAIT) != -1 ||
+            (errno != EAGAIN && errno != EWOULDBLOCK)) {
+            return NO;
+        }
+        _socket.queueRestored = YES;
+    }
+    for (unsigned index = 0; index < 2; ++index) {
+        if (_socket.fds[index] >= 0) {
+            if (close(_socket.fds[index]) == 0 || errno == EBADF) {
+                _socket.fds[index] = -1;
+            }
+        }
+    }
+    if (_socket.fds[0] < 0 && _socket.fds[1] < 0 && _socket.page) {
+        munlock(_socket.page, kSocketPageSize);
+        if (munmap(_socket.page, kSocketPageSize) == 0) {
+            _socket.page = NULL;
+        }
+    }
+    if (_socket.fds[0] < 0 && _socket.fds[1] < 0 && !_socket.page) {
+        [self resetSocketCarrierState];
     }
     return YES;
 }

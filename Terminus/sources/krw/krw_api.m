@@ -250,3 +250,29 @@ NSString *krw_last_error(void) {
         [lock unlock];
     }
 }
+
+void krw_emergency_shutdown(void) {
+    NSRecursiveLock *lock = KRWAPILock();
+    [lock lock];
+    @try {
+        if (!gContext) return;
+        // A bulk read session temporarily redirects kernel cache pointers, so
+        // it must end before the carrier closes. It is inactive during the exec
+        // path, in which case this returns without doing any work.
+        NSError *bulkError = nil;
+        if (![gContext endBulkSessionIfActiveWithError:&bulkError]) {
+            KRWAPILog([NSString stringWithFormat:
+                @"KRW emergency: bulk restore failed: %@",
+                bulkError.localizedDescription ?: @"unknown"]);
+            return;
+        }
+        [gContext emergencyRestoreAndCloseSocketCarrier];
+        // Leave the context object alive: this runs while an exec may be about
+        // to replace the task. Marking the session not-ready disables every
+        // public KRW entry point immediately.
+        gContext.ready = NO;
+        gLastError = @"";
+    } @finally {
+        [lock unlock];
+    }
+}

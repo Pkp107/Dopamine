@@ -73,10 +73,13 @@ typedef struct {
     void * _Nullable page;
     uint64_t kernelSocket;
     uint64_t savedQueue[6];
+    uint64_t receiverFileglob;
+    uint64_t senderFileglob;
     BOOL active;
     BOOL queueRestored;
     BOOL aneStopped;
     BOOL faulted;
+    BOOL refsLeaked;
 } KRWSocketCarrierState;
 
 @interface KRWContext : NSObject {
@@ -192,6 +195,13 @@ typedef struct {
                                     size:(size_t)size
                                    error:(NSError **)error;
 - (BOOL)closeStableSocketCarrierWithError:(NSError **)error;
+// Adds permanent fileglob references on both carrier sockets so that an exec
+// which terminates this process before teardown can never drive the socket
+// fileglob count to zero with the forged receive queue still installed.
+- (BOOL)leakCarrierSocketReferencesWithError:(NSError **)error;
+// Restores the receive queue words and closes the carrier descriptors with no
+// logging, verification or allocations. Used from the exec patcher thread.
+- (BOOL)emergencyRestoreAndCloseSocketCarrier;
 - (void)resetSocketCarrierState;
 - (BOOL)endBulkReadSessionWithError:(NSError **)error;
 - (BOOL)endBulkSessionIfActiveWithError:(NSError **)error;

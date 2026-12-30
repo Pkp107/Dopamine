@@ -877,6 +877,14 @@ static void KSLideLogToContext(void *opaque, const char *message) {
                          code:99 error:error];
     }
     [self selectRuntimePrimitives];
+    NSError *guardError = nil;
+    if ([self leakCarrierSocketReferencesWithError:&guardError]) {
+        [self emit:@"KRW carrier: reference guard armed"];
+    } else {
+        [self emit:[NSString stringWithFormat:
+            @"KRW carrier: reference guard skipped (%@)",
+            guardError.localizedDescription ?: @"unknown"]];
+    }
     [self emit:@"KRW carrier selected: socket"];
     return YES;
 }
