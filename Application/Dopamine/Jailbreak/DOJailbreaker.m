@@ -1543,8 +1543,11 @@ void *boomerang_server(struct boomerang_info *info)
         return [NSError errorWithDomain:JBErrorDomain code:JBErrorCodeFailedLaunchdInjection userInfo:@{NSLocalizedDescriptionKey : [NSString stringWithFormat:@"opainject failed with error code %d", r]}];
     }
 
-    // Wait for everything to finish
-    dispatch_semaphore_wait(info.boomerangDone, DISPATCH_TIME_FOREVER);
+    // The Terminus carrier is bound to this process and cannot be handed to
+    // launchd through the boomerang, so cap the wait instead of blocking.
+    dispatch_time_t boomerangDeadline = dispatch_time(DISPATCH_TIME_NOW, 10000000000ULL);
+    long boomerangWait = dispatch_semaphore_wait(info.boomerangDone, boomerangDeadline);
+    DOTerminusLog([NSString stringWithFormat:@"stage: launchd boomerang wait result %ld", boomerangWait]);
     mach_port_deallocate(mach_task_self(), serverPort);
 
     return nil;
@@ -1815,7 +1818,6 @@ void *boomerang_server(struct boomerang_info *info)
                 (char *)"TMPDIR=/var/tmp",
                 (char *)"PATH=/usr/bin:/bin:/usr/sbin:/sbin:/var/jb/usr/bin:/var/jb/bin",
                 (char *)"TERMINUS_DEBUG_SERVER=1",
-                (char *)"TERMINUS_ROOT_MILESTONE=1",
                 NULL
             };
             DOTerminusLog(@"stage: SPTM-safe root setexec transition");
@@ -1872,35 +1874,17 @@ void *boomerang_server(struct boomerang_info *info)
     
     *errOut = [[DOEnvironmentManager sharedManager] prepareBootstrap];
     if (*errOut) return;
-    if (getenv("TERMINUS_ROOT_MILESTONE")) {
-        const char *docsEnv = getenv("TERMINUS_ROOT_DOCS");
-        NSString *documentsDirectory = (docsEnv && docsEnv[0])
-            ? [NSString stringWithUTF8String:docsEnv]
-            : [[[[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject] path];
-        NSString *markerPath = [documentsDirectory stringByAppendingPathComponent:@"terminus.root.milestone"];
-        [[@"prepareBootstrap\n" dataUsingEncoding:NSUTF8StringEncoding] writeToFile:markerPath atomically:YES];
-
-        // Debug timeline: the root child is live with a fresh Terminus carrier
-        // and an extracted bootstrap. Exercise the three gates in order so the
-        // log shows exactly which of them still hold.
+    if ([self usingTerminusExploit] && getenv("TERMINUS_ROOT_EXEC")) {
+        // Root child with a fresh carrier and an extracted bootstrap: swap the
+        // ad-hoc bootstrap/basebin files for the ESign-signed copies shipped in
+        // the app bundle, then probe which of them AMFI lets us execute.
         DOTerminusLog(@"root probe: begin");
         DOTerminusApplySignedBinaries();
         DOTerminusRunAmfiProbe();
         NSError *probeTcError = [self loadBasebinTrustcache];
         DOTerminusLog([NSString stringWithFormat:@"root probe: loadBasebinTrustcache -> %@",
             probeTcError ? probeTcError.localizedDescription : @"ok"]);
-        int probeJbctl = exec_cmd(JBROOT_PATH("/basebin/jbctl"), NULL);
-        DOTerminusLog([NSString stringWithFormat:@"root probe: exec_cmd(jbctl) -> %d errno=%d", probeJbctl, errno]);
         DOTerminusLog(@"root probe: end");
-        [[@"probe\n" dataUsingEncoding:NSUTF8StringEncoding] writeToFile:markerPath atomically:YES];
-
-        if (getenv("TERMINUS_DEBUG_SERVER")) {
-            // Keep the root process and its carrier alive for the debug console
-            // instead of finalizing into a userspace reboot.
-            *errOut = [NSError errorWithDomain:JBErrorDomain code:JBErrorCodeFailedGetRoot
-                userInfo:@{NSLocalizedDescriptionKey:@"Terminus root milestone; debug console active"}];
-        }
-        return;
     }
     setenv("PATH", "/sbin:/bin:/usr/sbin:/usr/bin:/var/jb/sbin:/var/jb/bin:/var/jb/usr/sbin:/var/jb/usr/bin", 1);
     setenv("TERM", "xterm-256color", 1);
@@ -1924,10 +1908,6 @@ void *boomerang_server(struct boomerang_info *info)
     }
 
     if ([self usingTerminusExploit] && getenv("TERMINUS_ROOT_EXEC")) {
-        // launchdhook needs the physrw handoff, which the Terminus socket
-        // carrier cannot provide yet. Stop at a stable milestone instead of
-        // entering the boomerang wait with a primitive that cannot be handed
-        // off. The marker lets the parent report how far this run got.
         int jbctlResult = exec_cmd(JBROOT_PATH("/basebin/jbctl"), NULL);
         DOTerminusLog([NSString stringWithFormat:@"stage: basebin jbctl exec status %d", jbctlResult]);
         const char *docsEnv = getenv("TERMINUS_ROOT_DOCS");
@@ -1936,8 +1916,8 @@ void *boomerang_server(struct boomerang_info *info)
             : [[[[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject] path];
         NSString *markerPath = [documentsDirectory stringByAppendingPathComponent:@"terminus.root.milestone"];
         [[@"trustcache\n" dataUsingEncoding:NSUTF8StringEncoding] writeToFile:markerPath atomically:YES];
-        *errOut = [NSError errorWithDomain:JBErrorDomain code:JBErrorCodeFailedInitProtection userInfo:@{NSLocalizedDescriptionKey:@"Terminus milestone: root, bootstrap and trustcache are ready"}];
-        return;
+        // Continue into injectLaunchdHook; on Terminus its boomerang wait has a
+        // timeout instead of blocking forever.
     }
 
     if (removeJailbreakEnabled) {
