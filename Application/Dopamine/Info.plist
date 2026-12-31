@@ -35,5 +35,7 @@
 	<true/>
 	<key>TerminusClearMacReturn</key>
 	<false/>
+	<key>TerminusRootProbe</key>
+	<false/>
 </dict>
 </plist>

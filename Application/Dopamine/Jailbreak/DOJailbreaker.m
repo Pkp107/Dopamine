@@ -2251,10 +2251,16 @@ void *boomerang_server(struct boomerang_info *info)
     if ([self usingTerminusExploit] && getenv("TERMINUS_ROOT_EXEC")) {
         // Root child with a fresh carrier and an extracted bootstrap: swap the
         // ad-hoc bootstrap/basebin files for the ESign-signed copies shipped in
-        // the app bundle, then probe which of them AMFI lets us execute.
-        DOTerminusLog(@"root probe: begin");
+        // the app bundle and trust the basebin trust cache. The AMFI/jbtool
+        // probes below are diagnostic only (Info.plist TerminusRootProbe): the
+        // jailbreak flow must continue into the environment setup afterwards,
+        // and the jbtool SETEXEC probe replaces this process when it runs.
+        BOOL rootProbe = [[[NSBundle mainBundle] objectForInfoDictionaryKey:@"TerminusRootProbe"] boolValue];
+        DOTerminusLog([NSString stringWithFormat:@"root probe: begin (diagnostics=%d)", rootProbe]);
         DOTerminusApplySignedBinaries();
-        DOTerminusRunAmfiProbe();
+        if (rootProbe) {
+            DOTerminusRunAmfiProbe();
+        }
         NSError *probeTcError = [self loadBasebinTrustcache];
         DOTerminusLog([NSString stringWithFormat:@"root probe: loadBasebinTrustcache -> %@",
             probeTcError ? probeTcError.localizedDescription : @"ok"]);
@@ -2266,7 +2272,7 @@ void *boomerang_server(struct boomerang_info *info)
         // for the exec checks) to replace this process with the dev-signed
         // helper. If TXM accepts it, jbtool runs and writes jbtool.out; this
         // process is replaced either way, so the marker records the attempt.
-        if (gJBTerminusSetExecSpawn) {
+        if (rootProbe && gJBTerminusSetExecSpawn) {
             const char *docsEnv = getenv("TERMINUS_ROOT_DOCS");
             NSString *docs = (docsEnv && docsEnv[0])
                 ? [NSString stringWithUTF8String:docsEnv]
