@@ -32,9 +32,9 @@
 	<key>TerminusSpawnDiagnostic</key>
 	<false/>
 	<key>TerminusSkipSandboxEscape</key>
-	<true/>
-	<key>TerminusClearMacReturn</key>
 	<false/>
+	<key>TerminusClearMacReturn</key>
+	<true/>
 	<key>TerminusRootProbe</key>
 	<false/>
 </dict>
