@@ -33,6 +33,18 @@ extern void TerminusDebugServerStart(NSString *logPath);
 // runs after dyld finished mapping and initializing, main-enter runs before any
 // ObjC setup. Both /private/var/tmp (needs the escaped sandbox label) and the
 // TERMINUS_ROOT_DOCS container path are tried. Failures are silent by design.
+// The parent opens Documents/terminus.root.chan before the SETEXEC and leaves
+// the descriptor inheritable. Writing to an already-open descriptor needs no
+// path lookup, so these markers survive even when the post-exec sandbox label
+// denies opening files in the container.
+static int TerminusRootChildChanFd(void)
+{
+    const char *chanEnv = getenv("TERMINUS_ROOT_CHAN_FD");
+    if (!chanEnv || !chanEnv[0]) return -1;
+    int fd = atoi(chanEnv);
+    return fd >= 3 ? fd : -1;
+}
+
 static void TerminusRootChildRawMarker(const char *stage)
 {
     const char *rootExec = getenv("TERMINUS_ROOT_EXEC");
@@ -45,6 +57,11 @@ static void TerminusRootChildRawMarker(const char *stage)
     if (length <= 0) return;
     size_t lineLength = (size_t)length;
     if (lineLength >= sizeof(line)) lineLength = sizeof(line) - 1;
+    int chanFd = TerminusRootChildChanFd();
+    if (chanFd >= 0) {
+        ssize_t ignored = write(chanFd, line, lineLength);
+        (void)ignored;
+    }
     const char *paths[2] = {
         "/private/var/tmp/terminus.root.enter",
         NULL
@@ -72,7 +89,14 @@ static void TerminusRootChildEarlyMarker(void)
 
 static void TerminusRootChildAppendLog(NSString *line)
 {
-    if (!line.length || !gTerminusRootChildLogPath) return;
+    if (!line.length) return;
+    int chanFd = TerminusRootChildChanFd();
+    if (chanFd >= 0) {
+        const char *chanText = [line stringByAppendingString:@"\n"].UTF8String;
+        ssize_t ignored = write(chanFd, chanText, strlen(chanText));
+        (void)ignored;
+    }
+    if (!gTerminusRootChildLogPath) return;
     NSData *data = [[line stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding];
     NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:gTerminusRootChildLogPath];
     if (!handle) {

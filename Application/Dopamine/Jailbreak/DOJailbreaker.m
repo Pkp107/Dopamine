@@ -2114,10 +2114,22 @@ void *boomerang_server(struct boomerang_info *info)
                         [NSString stringWithFormat:@"Terminus setexec TRUNC probe failed (%d)", truncResult]}];
                 return;
             }
+            // Root channel: an already-open, non-CLOEXEC Documents file passed
+            // through the exec. The dyld constructor and main() write their raw
+            // markers to this descriptor, so the new image can prove it reached
+            // userland even if the post-exec sandbox label denies opening files.
+            NSString *chanPath = [docsPath stringByAppendingPathComponent:@"terminus.root.chan"];
+            int chanFd = open(chanPath.fileSystemRepresentation,
+                O_WRONLY | O_CREAT | O_TRUNC | O_APPEND, 0644);
+            NSString *chanEnv = [NSString stringWithFormat:@"TERMINUS_ROOT_CHAN_FD=%d", chanFd];
+            DOTerminusLog([NSString stringWithFormat:
+                @"stage: root channel fd=%d path=%@", chanFd, chanPath.lastPathComponent]);
+
             char *setexecArgv[] = { (char *)appPath.fileSystemRepresentation, NULL };
             char *setexecEnvp[] = {
                 (char *)"TERMINUS_ROOT_EXEC=1",
                 (char *)docsEnv.UTF8String,
+                (char *)chanEnv.UTF8String,
                 (char *)"HOME=/var/root",
                 (char *)"TMPDIR=/var/tmp",
                 (char *)"PATH=/usr/bin:/bin:/usr/sbin:/sbin:/var/jb/usr/bin:/var/jb/bin",
@@ -2126,6 +2138,7 @@ void *boomerang_server(struct boomerang_info *info)
             };
             DOTerminusLog(@"stage: SPTM-safe root setexec transition");
             int setexecResult = gJBTerminusSetExecSpawn(appPath.fileSystemRepresentation, setexecArgv, setexecEnvp);
+            if (chanFd >= 0) close(chanFd);
             *errOut = [NSError errorWithDomain:JBErrorDomain code:JBErrorCodeFailedGetRoot
                 userInfo:@{NSLocalizedDescriptionKey:
                     [NSString stringWithFormat:@"Terminus setexec root transition failed (%d)", setexecResult]}];
