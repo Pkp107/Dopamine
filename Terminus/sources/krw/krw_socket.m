@@ -243,6 +243,13 @@ typedef struct {
                     @"Unix socket pair failed: %s", strerror(errno)];
                 break;
             }
+            // The carrier's kernel queue points at a page in this address
+            // space, so it must never survive into a new image: a SETEXEC
+            // replaces the map while the queue would still reference the
+            // freed page. Close-on-exec makes the kernel drop both ends in
+            // fdt_exec even if the patcher's teardown races the task switch.
+            (void)fcntl(fds[0], F_SETFD, FD_CLOEXEC);
+            (void)fcntl(fds[1], F_SETFD, FD_CLOEXEC);
             uint8_t emptyByte = 0;
             if (recv(fds[1], &emptyByte, 1, MSG_DONTWAIT) != -1 ||
                 (errno != EAGAIN && errno != EWOULDBLOCK)) {
