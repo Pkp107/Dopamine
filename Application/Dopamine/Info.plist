@@ -29,5 +29,11 @@
 	<false/>
 	<key>TerminusSetExecTrunc</key>
 	<false/>
+	<key>TerminusSpawnDiagnostic</key>
+	<false/>
+	<key>TerminusSkipSandboxEscape</key>
+	<true/>
+	<key>TerminusClearMacReturn</key>
+	<false/>
 </dict>
 </plist>

@@ -12,6 +12,8 @@
 #import "DOUIManager.h"
 #import "DOPreferenceManager.h"
 #import <sys/stat.h>
+#import <sys/sysctl.h>
+#import <signal.h>
 #import <grp.h>
 #import <unistd.h>
 #import <errno.h>
@@ -675,6 +677,34 @@ static void DOTerminusPublishTmpBreadcrumbs(NSString *tag)
                 (unsigned long)data.length);
         }
     }
+}
+
+// Reads the pid recorded by the previous root-transition attempt and reports
+// whether that process still exists (kill(pid, 0) and KERN_PROC_PID). A
+// vanished pid after a SETEXEC attempt means the old image died in the kernel;
+// a live pid after a diagnostic spawn means the parent stayed alive while the
+// root child ran separately.
+static void DOTerminusProbeLastPid(void)
+{
+    NSArray<NSString *> *documents = NSSearchPathForDirectoriesInDomains(
+        NSDocumentDirectory, NSUserDomainMask, YES);
+    if (!documents.count) return;
+    NSString *path = [documents.firstObject stringByAppendingPathComponent:@"terminus.lastpid"];
+    NSString *raw = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+    int pid = raw.intValue;
+    if (pid <= 1 || pid == getpid()) return;
+    errno = 0;
+    int killResult = kill(pid, 0);
+    int killErrno = errno;
+    BOOL exists = (killResult == 0) || (killErrno == EPERM);
+    struct kinfo_proc kp;
+    memset(&kp, 0, sizeof(kp));
+    size_t kpSize = sizeof(kp);
+    int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, pid };
+    int sysctlResult = sysctl(mib, 4, &kp, &kpSize, NULL, 0);
+    DOTerminusLog(@"lastpid: pid=%d exists=%d kill=%d errno=%d sysctl=%d name=%.16s",
+        pid, exists ? 1 : 0, killResult, killErrno, sysctlResult,
+        sysctlResult == 0 ? kp.kp_proc.p_comm : "");
 }
 
 static BOOL DOTerminusPatchExtensionPathToRoot(uint64_t ext, const char *tag)
@@ -1915,7 +1945,10 @@ void *boomerang_server(struct boomerang_info *info)
     // Surface breadcrumbs dropped to /private/var/tmp by a previous run (the
     // escaped read-write "/" extension from the last launch may still allow it).
     DOTerminusPublishTmpBreadcrumbs(@"startup");
-    
+    if ([self usingTerminusExploit]) {
+        DOTerminusProbeLastPid();
+    }
+
     *errOut = [self gatherSystemInformation];
     if (*errOut) return;
     *errOut = [self doExploitation];
@@ -1957,6 +1990,17 @@ void *boomerang_server(struct boomerang_info *info)
         terminusForkAllowed = gDOTerminusSandboxForkAllowed;
         DOTerminusDumpSPTMFrames();
         if (geteuid() != 0 || getenv("TERMINUS_ROOT_EXEC")) {
+            // The extension that DOTerminusSandboxEscape() injects stays on this
+            // process's sandbox label and is what the MAC label-update hook sees
+            // during the root transition. The clean-label experiment skips it so
+            // the exec transition starts from the pristine app profile; it only
+            // exists to prove whether the injected extension is what makes the
+            // post-exec signature policy kill the image.
+            BOOL skipPreExecEsc = (geteuid() != 0) &&
+                [[[NSBundle mainBundle] objectForInfoDictionaryKey:@"TerminusSkipSandboxEscape"] boolValue];
+            if (skipPreExecEsc) {
+                DOTerminusLog(@"stage: pre-exec sandbox escape skipped (clean label experiment)");
+            } else {
             DOTerminusProbeTrustCache();
             int sbxResult = DOTerminusSandboxEscape();
             DOTerminusLog(@"stage: sbx escape result=%d", sbxResult);
@@ -1980,6 +2024,7 @@ void *boomerang_server(struct boomerang_info *info)
                 @"stage: post-sbx sbx=%d exec_escape=%d fork=%d exec=%d app_exec=%d",
                 terminusSBXEscaped, terminusExecEscaped, terminusForkAllowed,
                 terminusExecAllowed, terminusAppExecAllowed]);
+            }
         }
     }
 
@@ -2137,8 +2182,20 @@ void *boomerang_server(struct boomerang_info *info)
                 NULL
             };
             DOTerminusLog(@"stage: SPTM-safe root setexec transition");
+            NSString *lastPidPath = [docsPath stringByAppendingPathComponent:@"terminus.lastpid"];
+            [[NSString stringWithFormat:@"%d\n", getpid()] writeToFile:lastPidPath
+                atomically:YES encoding:NSUTF8StringEncoding error:nil];
             int setexecResult = gJBTerminusSetExecSpawn(appPath.fileSystemRepresentation, setexecArgv, setexecEnvp);
             if (chanFd >= 0) close(chanFd);
+            if (setexecResult == 0) {
+                // Diagnostic spawn mode: the root child loaded and is running
+                // as uid 0 in its own process; this parent stays alive idle.
+                DOTerminusLog(@"stage: root child spawned in its own process; parent idling");
+                *errOut = [NSError errorWithDomain:JBErrorDomain code:JBErrorCodeFailedGetRoot
+                    userInfo:@{NSLocalizedDescriptionKey:
+                        @"Terminus root child spawned; parent idle (see terminus.root.log/chan)"}];
+                return;
+            }
             *errOut = [NSError errorWithDomain:JBErrorDomain code:JBErrorCodeFailedGetRoot
                 userInfo:@{NSLocalizedDescriptionKey:
                     [NSString stringWithFormat:@"Terminus setexec root transition failed (%d)", setexecResult]}];
