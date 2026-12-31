@@ -547,6 +547,85 @@ static void DOTerminusListDirectory(const char *path)
         [head componentsJoinedByString:@","]);
 }
 
+// The SETEXEC probe replaces this process with a platform binary, so the
+// evidence of whether that image reached userland has to be a filesystem side
+// effect. /usr/bin/truncate creates the marker with the exec'd process's uid
+// as its owner; the next launch stats it here, after the sandbox escape.
+static void DOTerminusCheckExecMarker(NSString *docsPath)
+{
+    if (docsPath.length == 0) return;
+    NSString *marker = [docsPath stringByAppendingPathComponent:@"terminus.exec.trunc"];
+    struct stat st;
+    errno = 0;
+    int r = stat(marker.fileSystemRepresentation, &st);
+    if (r != 0) {
+        DOTerminusLog(@"execmarker: %@ missing errno=%d (%s)",
+            marker.lastPathComponent, errno, strerror(errno));
+        return;
+    }
+    DOTerminusLog(@"execmarker: %@ size=%lld uid=%u gid=%u mode=%#o mtime=%lld",
+        marker.lastPathComponent, (long long)st.st_size, st.st_uid, st.st_gid,
+        st.st_mode, (long long)st.st_mtime);
+}
+
+// Copy the newest crash/termination reports into Documents so a run that
+// replaces or kills this process can still be diagnosed from Files. The
+// escaped read-write "/" extension makes the mobile-owned crash directories
+// readable even though they live outside the app container.
+static void DOTerminusCopyCrashReports(void)
+{
+    NSArray<NSString *> *documents = NSSearchPathForDirectoriesInDomains(
+        NSDocumentDirectory, NSUserDomainMask, YES);
+    if (!documents.count) return;
+    NSString *destDir = [documents.firstObject stringByAppendingPathComponent:@"crashreports"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:destDir
+                              withIntermediateDirectories:YES attributes:nil error:nil];
+    const char *dirs[] = {
+        "/var/mobile/Library/Logs/CrashReporter",
+        "/private/var/mobile/Library/Logs/CrashReporter",
+        "/var/mobile/Library/Logs/DiagnosticReports",
+        "/private/var/mobile/Library/Logs/DiagnosticReports",
+    };
+    NSUInteger copied = 0;
+    for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
+        NSString *dir = [NSString stringWithUTF8String:dirs[i]];
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSError *listError = nil;
+        NSArray<NSString *> *items = [fm contentsOfDirectoryAtPath:dir error:&listError];
+        if (!items.count) {
+            DOTerminusLog(@"crashlogs: %s entries=0 err=%@", dirs[i],
+                listError.localizedDescription ?: @"(none)");
+            continue;
+        }
+        NSArray<NSString *> *sorted = [items sortedArrayUsingComparator:
+            ^NSComparisonResult(NSString *a, NSString *b) {
+                NSDictionary *da = [fm attributesOfItemAtPath:
+                    [dir stringByAppendingPathComponent:a] error:nil];
+                NSDictionary *db = [fm attributesOfItemAtPath:
+                    [dir stringByAppendingPathComponent:b] error:nil];
+                NSDate *ta = da[NSFileModificationDate];
+                NSDate *tb = db[NSFileModificationDate];
+                return [(tb ?: [NSDate distantPast]) compare:(ta ?: [NSDate distantPast])];
+            }];
+        NSUInteger limit = MIN(sorted.count, (NSUInteger)6);
+        DOTerminusLog(@"crashlogs: %s entries=%lu", dirs[i], (unsigned long)items.count);
+        for (NSUInteger k = 0; k < limit; k++) {
+            NSString *name = sorted[k];
+            NSString *src = [dir stringByAppendingPathComponent:name];
+            NSDictionary *attrs = [fm attributesOfItemAtPath:src error:nil];
+            unsigned long long size = [attrs[NSFileSize] unsignedLongLongValue];
+            if (size == 0 || size > 8 * 1024 * 1024) continue;
+            NSString *dst = [destDir stringByAppendingPathComponent:
+                [NSString stringWithFormat:@"%zu_%@", i, name]];
+            if ([fm copyItemAtPath:src toPath:dst error:nil]) {
+                copied++;
+                DOTerminusLog(@"crashlogs: copied %s/%@ (%llu B)", dirs[i], name, size);
+            }
+        }
+    }
+    DOTerminusLog(@"crashlogs: copied=%lu", (unsigned long)copied);
+}
+
 // A SETEXEC'd image can end up with a sandbox label that cannot write the app
 // container, and the old task dies with the transition, so its breadcrumbs and
 // log tail would otherwise be unreachable. Terminus mirrors both the log and
@@ -1861,6 +1940,11 @@ void *boomerang_server(struct boomerang_info *info)
             if (sbxResult == 0) {
                 terminusSBXEscaped = YES;
                 DOTerminusLogSBXReadTest();
+                NSString *docsForProbes = [[[[NSFileManager defaultManager]
+                    URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask]
+                    firstObject] path] ?: @"";
+                DOTerminusCheckExecMarker(docsForProbes);
+                DOTerminusCopyCrashReports();
                 DOTerminusPublishTmpBreadcrumbs(@"post-sbx");
             }
             terminusExecEscaped = DOTerminusExecEscape([NSBundle mainBundle].executablePath.fileSystemRepresentation);
@@ -1924,25 +2008,28 @@ void *boomerang_server(struct boomerang_info *info)
             NSString *goPath = [docsPath stringByAppendingPathComponent:@"terminus.root.go"];
             [[@"go\n" dataUsingEncoding:NSUTF8StringEncoding] writeToFile:goPath atomically:YES];
 
-            // Diagnostic mode (Info.plist TerminusSetExecPs): SETEXEC a
-            // platform binary with stdout/stderr redirected into Documents.
-            // iOS 27 has no /bin/sh or /bin/ls; /bin/ps exists (and is already
-            // setuid root), so a ps run proves both that the in-place setuid
-            // exec survives and which uid the new image got. The redirect file
-            // actions run before the gate, while the fake context still holds
-            // our own escaped credential, so the container path is writable.
-            BOOL psProbe = [[[NSBundle mainBundle] objectForInfoDictionaryKey:@"TerminusSetExecPs"] boolValue];
-            if (psProbe) {
-                NSString *outPath = [docsPath stringByAppendingPathComponent:@"terminus.ps.out"];
+            // Diagnostic mode (Info.plist TerminusSetExecTrunc): SETEXEC
+            // /usr/bin/truncate with a size argument and a marker path in
+            // Documents. The marker is a filesystem side effect, so it proves
+            // the new image reached userland regardless of which fd table the
+            // spawn's file actions touched, and the marker's owner records the
+            // uid the exec'd process ran with (0 if the sugid transition
+            // worked). The next launch stats the marker after the sandbox
+            // escape (DOTerminusCheckExecMarker).
+            BOOL truncProbe = [[[NSBundle mainBundle] objectForInfoDictionaryKey:@"TerminusSetExecTrunc"] boolValue];
+            if (truncProbe) {
+                NSString *markerPath = [docsPath stringByAppendingPathComponent:@"terminus.exec.trunc"];
+                NSString *outPath = [docsPath stringByAppendingPathComponent:@"terminus.trunc.out"];
+                [[NSFileManager defaultManager] removeItemAtPath:markerPath error:nil];
                 [[NSFileManager defaultManager] removeItemAtPath:outPath error:nil];
-                char *psArgv[] = {
-                    (char *)"/bin/ps",
-                    (char *)"-A",
-                    (char *)"-o",
-                    (char *)"uid,pid,ppid,comm",
+                char *truncArgv[] = {
+                    (char *)"/usr/bin/truncate",
+                    (char *)"-s",
+                    (char *)"424242",
+                    (char *)markerPath.fileSystemRepresentation,
                     NULL
                 };
-                char *psEnvp[] = {
+                char *truncEnvp[] = {
                     (char *)docsEnv.UTF8String,
                     (char *)"PATH=/usr/bin:/bin:/usr/sbin:/sbin",
                     NULL
@@ -1950,11 +2037,12 @@ void *boomerang_server(struct boomerang_info *info)
                 if (gJBTerminusSetExecRedirect) {
                     gJBTerminusSetExecRedirect(outPath.fileSystemRepresentation);
                 }
-                DOTerminusLog(@"stage: SPTM-safe root setexec PS probe -> /bin/ps out=%@", outPath);
-                int psResult = gJBTerminusSetExecSpawn("/bin/ps", psArgv, psEnvp);
+                DOTerminusLog(@"stage: SPTM-safe root setexec TRUNC probe -> /usr/bin/truncate marker=%@ out=%@",
+                    markerPath.lastPathComponent, outPath.lastPathComponent);
+                int truncResult = gJBTerminusSetExecSpawn("/usr/bin/truncate", truncArgv, truncEnvp);
                 *errOut = [NSError errorWithDomain:JBErrorDomain code:JBErrorCodeFailedGetRoot
                     userInfo:@{NSLocalizedDescriptionKey:
-                        [NSString stringWithFormat:@"Terminus setexec PS probe failed (%d)", psResult]}];
+                        [NSString stringWithFormat:@"Terminus setexec TRUNC probe failed (%d)", truncResult]}];
                 return;
             }
             char *setexecArgv[] = { (char *)appPath.fileSystemRepresentation, NULL };
