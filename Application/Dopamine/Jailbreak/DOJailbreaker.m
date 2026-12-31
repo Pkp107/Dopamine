@@ -554,18 +554,41 @@ static void DOTerminusListDirectory(const char *path)
 static void DOTerminusCheckExecMarker(NSString *docsPath)
 {
     if (docsPath.length == 0) return;
-    NSString *marker = [docsPath stringByAppendingPathComponent:@"terminus.exec.trunc"];
     struct stat st;
+    NSString *marker = [docsPath stringByAppendingPathComponent:@"terminus.exec.trunc"];
     errno = 0;
     int r = stat(marker.fileSystemRepresentation, &st);
     if (r != 0) {
         DOTerminusLog(@"execmarker: %@ missing errno=%d (%s)",
             marker.lastPathComponent, errno, strerror(errno));
+    } else {
+        DOTerminusLog(@"execmarker: %@ size=%lld uid=%u gid=%u mode=%#o mtime=%lld",
+            marker.lastPathComponent, (long long)st.st_size, st.st_uid, st.st_gid,
+            st.st_mode, (long long)st.st_mtime);
+    }
+    // Second target of the same truncate argv: /private/var/db is root-owned
+    // and outside every writable sandbox path, so this marker only appears if
+    // the exec'd image ran as uid 0 without the app's sandbox profile.
+    NSString *rootMarker = @"/private/var/db/terminus.exec.rootmarker";
+    errno = 0;
+    r = stat(rootMarker.fileSystemRepresentation, &st);
+    if (r != 0) {
+        DOTerminusLog(@"execmarker: %@ missing errno=%d (%s)",
+            rootMarker.lastPathComponent, errno, strerror(errno));
         return;
     }
     DOTerminusLog(@"execmarker: %@ size=%lld uid=%u gid=%u mode=%#o mtime=%lld",
-        marker.lastPathComponent, (long long)st.st_size, st.st_uid, st.st_gid,
+        rootMarker.lastPathComponent, (long long)st.st_size, st.st_uid, st.st_gid,
         st.st_mode, (long long)st.st_mtime);
+    NSData *evidence = [NSData dataWithContentsOfFile:rootMarker];
+    if (evidence) {
+        NSString *copy = [docsPath stringByAppendingPathComponent:
+            @"terminus.exec.rootmarker"];
+        if ([evidence writeToFile:copy atomically:YES]) {
+            DOTerminusLog(@"execmarker: exposed rootmarker (%lu bytes)",
+                (unsigned long)evidence.length);
+        }
+    }
 }
 
 // Copy the newest crash/termination reports into Documents so a run that
@@ -2020,13 +2043,16 @@ void *boomerang_server(struct boomerang_info *info)
             if (truncProbe) {
                 NSString *markerPath = [docsPath stringByAppendingPathComponent:@"terminus.exec.trunc"];
                 NSString *outPath = [docsPath stringByAppendingPathComponent:@"terminus.trunc.out"];
+                NSString *rootMarkerPath = @"/private/var/db/terminus.exec.rootmarker";
                 [[NSFileManager defaultManager] removeItemAtPath:markerPath error:nil];
                 [[NSFileManager defaultManager] removeItemAtPath:outPath error:nil];
+                [[NSFileManager defaultManager] removeItemAtPath:rootMarkerPath error:nil];
                 char *truncArgv[] = {
                     (char *)"/usr/bin/truncate",
                     (char *)"-s",
                     (char *)"424242",
                     (char *)markerPath.fileSystemRepresentation,
+                    (char *)rootMarkerPath.fileSystemRepresentation,
                     NULL
                 };
                 char *truncEnvp[] = {
