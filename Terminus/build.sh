@@ -38,6 +38,7 @@ OBJC_SRCS=(
   Exploit/Terminus.m
   sources/krw/krw.m
   sources/krw/krw_api.m
+  sources/krw/krw_private.m
   sources/krw/krw_ane_read.m
   sources/krw/krw_ane_write.m
   sources/krw/krw_socket.m
@@ -105,6 +106,21 @@ for ARCH in "${ARCHS[@]}"; do
     -dynamiclib -install_name "@rpath/Terminus.framework/Terminus" \
     -o "$slice" "${OBJS[@]}" \
     -framework Foundation -lcompression -lz -undefined dynamic_lookup
+  # The framework links with -undefined dynamic_lookup because it resolves
+  # libjailbreak and libsystem entry points from the host app. That also hides
+  # a missing source file whose krw_* symbols are only referenced from
+  # Terminus.m, and the failure then shows up as a dlopen error on device
+  # ("symbol not found in flat namespace"). Reject any undefined internal krw_
+  # symbol here so a missing file fails the build instead.
+  SYMTOOL=""
+  if command -v llvm-nm >/dev/null 2>&1; then SYMTOOL=llvm-nm; else SYMTOOL=nm; fi
+  if [ -n "$SYMTOOL" ]; then
+    if "$SYMTOOL" -u "$slice" 2>/dev/null | grep -q " _krw_"; then
+      echo "error: undefined internal KRW symbol in $slice:" >&2
+      "$SYMTOOL" -u "$slice" | grep " _krw_" >&2
+      exit 1
+    fi
+  fi
   SLICES+=("$slice")
 done
 
