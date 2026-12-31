@@ -32,7 +32,7 @@
 	<key>TerminusSpawnDiagnostic</key>
 	<false/>
 	<key>TerminusSkipSandboxEscape</key>
-	<false/>
+	<true/>
 	<key>TerminusClearMacReturn</key>
 	<true/>
 	<key>TerminusRootProbe</key>
