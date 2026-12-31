@@ -45,6 +45,18 @@ static int TerminusRootChildChanFd(void)
     return fd >= 3 ? fd : -1;
 }
 
+// The exec'd image inherits the app's stdout/stderr. Pipe writes are not
+// mediated by the file sandbox, so they survive a restrictive post-exec label
+// and show up in the same console capture as the parent's output.
+static void TerminusRootChildConsoleMarker(const char *text, size_t length)
+{
+    if (!text || length == 0) return;
+    ssize_t ignored = write(STDOUT_FILENO, text, length);
+    (void)ignored;
+    ignored = write(STDERR_FILENO, text, length);
+    (void)ignored;
+}
+
 static void TerminusRootChildRawMarker(const char *stage)
 {
     const char *rootExec = getenv("TERMINUS_ROOT_EXEC");
@@ -57,6 +69,9 @@ static void TerminusRootChildRawMarker(const char *stage)
     if (length <= 0) return;
     size_t lineLength = (size_t)length;
     if (lineLength >= sizeof(line)) lineLength = sizeof(line) - 1;
+    if (rootExec && rootExec[0]) {
+        TerminusRootChildConsoleMarker(line, lineLength);
+    }
     int chanFd = TerminusRootChildChanFd();
     if (chanFd >= 0) {
         ssize_t ignored = write(chanFd, line, lineLength);
@@ -90,9 +105,10 @@ static void TerminusRootChildEarlyMarker(void)
 static void TerminusRootChildAppendLog(NSString *line)
 {
     if (!line.length) return;
+    const char *chanText = [[line stringByAppendingString:@"\n"] UTF8String];
+    TerminusRootChildConsoleMarker(chanText, strlen(chanText));
     int chanFd = TerminusRootChildChanFd();
     if (chanFd >= 0) {
-        const char *chanText = [[line stringByAppendingString:@"\n"] UTF8String];
         ssize_t ignored = write(chanFd, chanText, strlen(chanText));
         (void)ignored;
     }
