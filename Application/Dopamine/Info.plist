@@ -26,6 +26,6 @@
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
 	<key>TerminusSetExecTrunc</key>
-	<true/>
+	<false/>
 </dict>
 </plist>
