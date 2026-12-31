@@ -2392,7 +2392,17 @@ void *boomerang_server(struct boomerang_info *info)
         [self cleanUpPostExploitation];
         return;
     }
-    
+
+    if ([self usingTerminusExploit] && getenv("TERMINUS_ROOT_EXEC")) {
+        // finalizeBootstrap runs `dpkg -i sileo.deb` (installPackageManagers),
+        // which unpacks the stock, ad-hoc Sileo.app binary and giveMeRoot over
+        // the patched ESign-signed copies applied before it. Put the patched
+        // copies back so the installed Sileo is the one that can call
+        // giveMeRoot on /var/jb/Applications/Sileo.app/Sileo.
+        DOTerminusApplySignedBinaries();
+        [[DOEnvironmentManager sharedManager] setJailbroken:YES withVersion:[NSString stringWithContentsOfFile:JBROOT_PATH(@"/basebin/.version") encoding:NSUTF8StringEncoding error:nil]];
+    }
+
     [[DOEnvironmentManager sharedManager] setIDownloadEnabled:idownloadEnabled needsUnsandbox:NO];
     
     [[DOUIManager sharedInstance] sendLog:DOLocalizedString(@"Checking For Duplicate Apps") debug:NO];
