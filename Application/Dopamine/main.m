@@ -92,7 +92,7 @@ static void TerminusRootChildAppendLog(NSString *line)
     if (!line.length) return;
     int chanFd = TerminusRootChildChanFd();
     if (chanFd >= 0) {
-        const char *chanText = [line stringByAppendingString:@"\n"].UTF8String;
+        const char *chanText = [[line stringByAppendingString:@"\n"] UTF8String];
         ssize_t ignored = write(chanFd, chanText, strlen(chanText));
         (void)ignored;
     }
