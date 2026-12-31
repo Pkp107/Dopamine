@@ -25,6 +25,8 @@
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
+	<key>TerminusSetExecJbtool</key>
+	<false/>
 	<key>TerminusSetExecTrunc</key>
 	<false/>
 </dict>

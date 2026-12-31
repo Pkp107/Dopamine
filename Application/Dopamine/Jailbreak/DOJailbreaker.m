@@ -2031,6 +2031,49 @@ void *boomerang_server(struct boomerang_info *info)
             NSString *goPath = [docsPath stringByAppendingPathComponent:@"terminus.root.go"];
             [[@"go\n" dataUsingEncoding:NSUTF8StringEncoding] writeToFile:goPath atomically:YES];
 
+            // Diagnostic mode (Info.plist TerminusSetExecJbtool): SETEXEC the
+            // ESign-signed JBTool helper straight from the app bundle. This
+            // isolates the AMFI/TXM acceptance question from the app-image
+            // exec: if jbtool runs, our signed code is executable as root and
+            // helpers can carry the jailbreak even when re-execing the app
+            // binary fails.
+            BOOL jbtoolProbe = [[[NSBundle mainBundle] objectForInfoDictionaryKey:@"TerminusSetExecJbtool"] boolValue];
+            if (jbtoolProbe) {
+                NSString *bundlePath = [NSBundle mainBundle].bundlePath;
+                NSString *tool = [bundlePath stringByAppendingPathComponent:@"Frameworks/JBTool.framework/JBTool"];
+                if (![[NSFileManager defaultManager] fileExistsAtPath:tool]) {
+                    tool = [bundlePath stringByAppendingPathComponent:@"Frameworks/jbtool"];
+                }
+                NSString *outPath = [docsPath stringByAppendingPathComponent:@"jbtool.out"];
+                NSString *errPath = [docsPath stringByAppendingPathComponent:@"jbtool.stderr.out"];
+                [[NSFileManager defaultManager] removeItemAtPath:outPath error:nil];
+                [[NSFileManager defaultManager] removeItemAtPath:errPath error:nil];
+                if (!tool.length || ![[NSFileManager defaultManager] fileExistsAtPath:tool]) {
+                    DOTerminusLog(@"stage: setexec JBTOOL probe skipped (helper missing)");
+                } else {
+                    char *toolArgv[] = {
+                        (char *)tool.fileSystemRepresentation,
+                        (char *)outPath.fileSystemRepresentation,
+                        NULL
+                    };
+                    char *toolEnvp[] = {
+                        (char *)"HOME=/var/root",
+                        (char *)docsEnv.UTF8String,
+                        (char *)"PATH=/usr/bin:/bin",
+                        NULL
+                    };
+                    if (gJBTerminusSetExecRedirect) {
+                        gJBTerminusSetExecRedirect(errPath.fileSystemRepresentation);
+                    }
+                    DOTerminusLog(@"stage: SPTM-safe root setexec JBTOOL probe -> %@", tool.lastPathComponent);
+                    int toolResult = gJBTerminusSetExecSpawn(tool.fileSystemRepresentation, toolArgv, toolEnvp);
+                    *errOut = [NSError errorWithDomain:JBErrorDomain code:JBErrorCodeFailedGetRoot
+                        userInfo:@{NSLocalizedDescriptionKey:
+                            [NSString stringWithFormat:@"Terminus setexec JBTOOL probe failed (%d)", toolResult]}];
+                    return;
+                }
+            }
+
             // Diagnostic mode (Info.plist TerminusSetExecTrunc): SETEXEC
             // /usr/bin/truncate with a size argument and a marker path in
             // Documents. The marker is a filesystem side effect, so it proves
