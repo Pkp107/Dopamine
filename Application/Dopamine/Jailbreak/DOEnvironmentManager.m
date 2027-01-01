@@ -684,6 +684,14 @@ extern char **environ;
 
 - (NSString *)accessibleKernelPath
 {
+    // Prefer the kernelcache shipped inside the app bundle in every context.
+    // The Terminus root child is uid 0 but still sandboxed until its escape
+    // runs, so the uid-0 branch below (preboot path) would be unreadable and
+    // the flow would stop in gatherSystemInformation.
+    NSString *kernelInApp = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"kernelcache"];
+    if ([[NSFileManager defaultManager] fileExistsAtPath:kernelInApp]) {
+        return kernelInApp;
+    }
     if ([self isInstalledThroughTrollStore] || getuid() == 0) {
         NSString *kernelcachePath = [[self activePrebootPath] stringByAppendingPathComponent:@"System/Library/Caches/com.apple.kernelcaches/kernelcache"];
         if ([[NSFileManager defaultManager] fileExistsAtPath:kernelcachePath]) {
@@ -692,11 +700,6 @@ extern char **environ;
         return @"/System/Library/Caches/com.apple.kernelcaches/kernelcache";
     }
     else {
-        NSString *kernelInApp = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"kernelcache"];
-        if ([[NSFileManager defaultManager] fileExistsAtPath:kernelInApp]) {
-            return kernelInApp;
-        }
-        
         [[DOUIManager sharedInstance] sendLog:@"Downloading Kernel" debug:NO];
         NSString *kernelcachePath = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/kernelcache"];
         if (![[NSFileManager defaultManager] fileExistsAtPath:kernelcachePath]) {

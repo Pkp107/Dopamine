@@ -2253,12 +2253,29 @@ void *boomerang_server(struct boomerang_info *info)
     // Now that we are unsandboxed, populate the jailbreak root path
     *errOut = [[DOEnvironmentManager sharedManager] ensureJailbreakRootExists];
     if (*errOut) {
-        [self cleanUpPostExploitation];
-        return;
+        if ([self terminusRootChild] && gSystemInfo.jailbreakInfo.rootPath &&
+            gSystemInfo.jailbreakInfo.rootPath[0]) {
+            DOTerminusLog([NSString stringWithFormat:
+                @"stage: ensureJailbreakRootExists incomplete on Terminus (%@); continuing with rootPath=%s",
+                (*errOut).localizedDescription, gSystemInfo.jailbreakInfo.rootPath]);
+            *errOut = nil;
+        } else {
+            [self cleanUpPostExploitation];
+            return;
+        }
     }
-    
+
     *errOut = [[DOEnvironmentManager sharedManager] prepareBootstrap];
-    if (*errOut) return;
+    if (*errOut) {
+        if ([self terminusRootChild]) {
+            DOTerminusLog([NSString stringWithFormat:
+                @"stage: prepareBootstrap incomplete on Terminus (%@); continuing",
+                (*errOut).localizedDescription]);
+            *errOut = nil;
+        } else {
+            return;
+        }
+    }
     if ([self usingTerminusExploit] && getenv("TERMINUS_ROOT_EXEC")) {
         // Root child with a fresh carrier and an extracted bootstrap: swap the
         // ad-hoc bootstrap/basebin files for the ESign-signed copies shipped in
