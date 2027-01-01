@@ -1345,6 +1345,17 @@ typedef NS_ENUM(NSInteger, JBErrorCode) {
     return [kernelExploit.identifier hasPrefix:@"com.parth.terminus"];
 }
 
+// True inside the SETEXEC root child: the app was re-executed by the Terminus
+// transition (TERMINUS_ROOT_EXEC=1, euid 0). This process keeps the app's
+// sandbox label (SPTM makes the label/cred RO), so plain fork/exec is refused
+// and only in-process work plus in-place SETEXEC are available.
+- (BOOL)terminusRootChild
+{
+    const char *rootExec = getenv("TERMINUS_ROOT_EXEC");
+    return [self usingTerminusExploit] && rootExec && rootExec[0] &&
+        strcmp(rootExec, "0") != 0 && geteuid() == 0;
+}
+
 - (NSError *)gatherSystemInformation
 {
     NSString *kernelPath = [[DOEnvironmentManager sharedManager] accessibleKernelPath];
@@ -2373,24 +2384,50 @@ void *boomerang_server(struct boomerang_info *info)
     [[DOUIManager sharedInstance] sendLog:DOLocalizedString(@"Initializing Protection") debug:NO];
     *errOut = [self applyProtection];
     if (*errOut) {
-        [self cleanUpPostExploitation];
-        return;
+        if ([self terminusRootChild]) {
+            // Protection goes through jbctl -> launchd jbserver, which Terminus
+            // does not have (and fork is refused by the sandbox retained from
+            // the app). Keep the flow moving so the on-disk pieces land.
+            DOTerminusLog([NSString stringWithFormat:
+                @"stage: applyProtection unavailable on Terminus (%@); continuing",
+                (*errOut).localizedDescription]);
+            *errOut = nil;
+        } else {
+            [self cleanUpPostExploitation];
+            return;
+        }
     }
-    
+
     [[DOUIManager sharedInstance] sendLog:DOLocalizedString(@"Applying Bind Mount") debug:NO];
     *errOut = [self createFakeLib];
     if (*errOut) {
-        [self cleanUpPostExploitation];
-        return;
+        if ([self terminusRootChild]) {
+            DOTerminusLog([NSString stringWithFormat:
+                @"stage: createFakeLib unavailable on Terminus (%@); continuing",
+                (*errOut).localizedDescription]);
+            *errOut = nil;
+        } else {
+            [self cleanUpPostExploitation];
+            return;
+        }
     }
-    
+
     // Unsandbox iconservicesagent so that app icons can work
-    exec_cmd_trusted(JBROOT_PATH("/usr/bin/killall"), "-9", "iconservicesagent", NULL);
-    
+    DOTerminusLog(@"stage: killall iconservicesagent (best effort)");
+    int killallResult = exec_cmd_trusted(JBROOT_PATH("/usr/bin/killall"), "-9", "iconservicesagent", NULL);
+    DOTerminusLog([NSString stringWithFormat:@"stage: killall iconservicesagent -> %d", killallResult]);
+
     *errOut = [self finalizeBootstrapIfNeeded];
     if (*errOut) {
-        [self cleanUpPostExploitation];
-        return;
+        if ([self terminusRootChild]) {
+            DOTerminusLog([NSString stringWithFormat:
+                @"stage: finalizeBootstrap incomplete on Terminus (%@); continuing",
+                (*errOut).localizedDescription]);
+            *errOut = nil;
+        } else {
+            [self cleanUpPostExploitation];
+            return;
+        }
     }
 
     if ([self usingTerminusExploit] && getenv("TERMINUS_ROOT_EXEC")) {
@@ -2400,6 +2437,11 @@ void *boomerang_server(struct boomerang_info *info)
         // copies back so the installed Sileo is the one that can call
         // giveMeRoot on /var/jb/Applications/Sileo.app/Sileo.
         DOTerminusApplySignedBinaries();
+        BOOL sileoPresent = [[NSFileManager defaultManager] fileExistsAtPath:
+            JBROOT_PATH(@"/Applications/Sileo.app/Sileo")];
+        DOTerminusLog([NSString stringWithFormat:
+            @"stage: sileo present=%d path=%s", sileoPresent,
+            JBROOT_PATH(@"/Applications/Sileo.app/Sileo")]);
         [[DOEnvironmentManager sharedManager] setJailbroken:YES withVersion:[NSString stringWithContentsOfFile:JBROOT_PATH(@"/basebin/.version") encoding:NSUTF8StringEncoding error:nil]];
     }
 

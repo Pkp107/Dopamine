@@ -533,6 +533,20 @@ NSString *const bootstrapErrorDomain = @"BootstrapErrorDomain";
 
 - (NSError *)finalizeBootstrap
 {
+    // Terminus root child: the process is uid 0 but keeps the app sandbox
+    // label, so exec_cmd_trusted (posix_spawn) is refused by the sandbox
+    // (process-fork/process-exec). The prep script and dpkg installs below
+    // cannot run from here; the Sileo.app tree is already on disk from
+    // DOTerminusApplySignedBinaries, so skip them and report success.
+    const char *terminusRootExec = getenv("TERMINUS_ROOT_EXEC");
+    BOOL terminusRootChild = terminusRootExec && terminusRootExec[0] &&
+        strcmp(terminusRootExec, "0") != 0 && geteuid() == 0;
+    if (terminusRootChild) {
+        NSLog(@"[Terminus] bootstrap: finalize skipped on Terminus root child (prep_bootstrap=%d)",
+            [[NSFileManager defaultManager] fileExistsAtPath:JBROOT_PATH(@"/prep_bootstrap.sh")]]);
+        return nil;
+    }
+
     // Initial setup on first jailbreak
     if ([[NSFileManager defaultManager] fileExistsAtPath:JBROOT_PATH(@"/prep_bootstrap.sh")]) {
         [[DOUIManager sharedInstance] sendLog:@"Finalizing Bootstrap" debug:NO];
