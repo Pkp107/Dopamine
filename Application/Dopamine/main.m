@@ -22,6 +22,7 @@
 #import <string.h>
 #import <stdlib.h>
 #import <sys/qos.h>
+#import <sys/stat.h>
 
 static NSString *gTerminusRootChildLogPath = nil;
 
@@ -94,6 +95,47 @@ static void TerminusRootChildRawMarker(const char *stage)
         (void)ignored;
         close(fd);
     }
+}
+
+// The parent opens a fan of inherited descriptors right before the SETEXEC so
+// the kernel's fdt_exec() walks thousands of entries between the ip_origvattr
+// copy and exec_handle_sugid() (see TerminusOpenExecWindowFan). The fan
+// descriptors arrive in this image; close exactly that range again. The root
+// channel descriptor from the environment is the only one inside the range
+// that is still needed.
+static void TerminusRootChildCloseFanFds(void)
+{
+    const char *loEnv = getenv("TERMINUS_FAN_LO");
+    const char *hiEnv = getenv("TERMINUS_FAN_HI");
+    if (!loEnv || !hiEnv || !loEnv[0] || !hiEnv[0]) return;
+    int lo = atoi(loEnv);
+    int hi = atoi(hiEnv);
+    if (lo < 3 || hi < lo || hi > 65535) return;
+    struct stat nullStat;
+    if (stat("/dev/null", &nullStat) != 0) return;
+    int keep = TerminusRootChildChanFd();
+    for (int fd = lo; fd <= hi; fd++) {
+        if (fd == keep) continue;
+        // Only close descriptors that still refer to /dev/null: a fan slot
+        // that the kernel dropped during the exec may have been reused by
+        // dyld or Foundation before main().
+        struct stat st;
+        if (fstat(fd, &st) != 0) continue;
+        if (!S_ISCHR(st.st_mode) || st.st_rdev != nullStat.st_rdev) continue;
+        close(fd);
+    }
+}
+
+static int TerminusRootChildNextAttempt(NSString *documentsDirectory)
+{
+    NSString *path = [documentsDirectory stringByAppendingPathComponent:@"terminus.root.attempts"];
+    int attempt = 0;
+    NSString *current = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+    if (current.length) attempt = current.intValue;
+    attempt++;
+    [[NSString stringWithFormat:@"%d\n", attempt] writeToFile:path atomically:YES
+        encoding:NSUTF8StringEncoding error:nil];
+    return attempt;
 }
 
 __attribute__((constructor))
@@ -209,11 +251,40 @@ int main(int argc, char * argv[]) {
             : [[[[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject] path];
         gTerminusRootChildLogPath = [documentsDirectory stringByAppendingPathComponent:@"terminus.root.log"];
         NSSetUncaughtExceptionHandler(TerminusRootChildExceptionHandler);
+        TerminusRootChildCloseFanFds();
         TerminusRootChildAppendLog([NSString stringWithFormat:@"root child: start uid=%d euid=%d gid=%d egid=%d",
             getuid(), geteuid(), getgid(), getegid()]);
         if (geteuid() != 0) {
-            TerminusRootChildAppendLog(@"root child: not euid 0, exiting");
-            return 10;
+            // The SETEXEC replaced the process image, but the setuid-root
+            // transition did not land: this image is still the app as uid 501.
+            // Run the flow again from a fresh exploit; it reaches the same
+            // SETEXEC transition, so every attempt is an independent exec race.
+            // Bounded so a systematic failure ends in the log.
+            int attempt = TerminusRootChildNextAttempt(documentsDirectory);
+            if (attempt > 5) {
+                TerminusRootChildAppendLog([NSString stringWithFormat:
+                    @"root child: not euid 0, attempts exhausted (%d), exiting", attempt]);
+                return 10;
+            }
+            TerminusRootChildAppendLog([NSString stringWithFormat:
+                @"root child: not euid 0, retrying the transition (attempt %d)", attempt]);
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                int exitCode = 14;
+                @autoreleasepool {
+                    DOJailbreaker *jailbreaker = [[DOJailbreaker alloc] init];
+                    NSError *error = nil;
+                    BOOL didRemove = NO;
+                    BOOL showLogs = YES;
+                    [jailbreaker runWithError:&error didRemoveJailbreak:&didRemove showLogs:&showLogs];
+                    TerminusRootChildAppendLog(error
+                        ? [NSString stringWithFormat:@"root child: retry flow error: %@", error.localizedDescription]
+                        : @"root child: retry flow returned without root");
+                    void (*shutdownFn)(void) = (void (*)(void))dlsym(RTLD_DEFAULT, "terminus_krw_shutdown");
+                    if (shutdownFn) shutdownFn();
+                }
+                _exit(exitCode);
+            });
+            dispatch_main();
         }
         if (getuid() != 0) {
             if (setgid(0) != 0) TerminusRootChildAppendLog([NSString stringWithFormat:@"root child: setgid(0) failed errno=%d", errno]);

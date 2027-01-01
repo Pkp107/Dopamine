@@ -1962,6 +1962,18 @@ void *boomerang_server(struct boomerang_info *info)
     // Surface breadcrumbs dropped to /private/var/tmp by a previous run (the
     // escaped read-write "/" extension from the last launch may still allow it).
     DOTerminusPublishTmpBreadcrumbs(@"startup");
+    if (!getenv("TERMINUS_ROOT_EXEC")) {
+        // A fresh, user-initiated run starts the root-transition attempt
+        // counter over (the exec'd retry image keeps counting).
+        NSString *docsPath = [[[[NSFileManager defaultManager]
+            URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask]
+            firstObject] path];
+        if (docsPath.length) {
+            [[@"0\n" dataUsingEncoding:NSUTF8StringEncoding] writeToFile:
+                [docsPath stringByAppendingPathComponent:@"terminus.root.attempts"]
+                atomically:YES];
+        }
+    }
     if ([self usingTerminusExploit]) {
         DOTerminusProbeLastPid();
     }
