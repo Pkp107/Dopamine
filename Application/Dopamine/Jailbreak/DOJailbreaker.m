@@ -62,6 +62,20 @@ static void DOTerminusLog(NSString *format, ...)
     if (line.length) gJBTerminusLogLine(line.UTF8String);
 }
 
+// The app container's Documents directory. After a SETEXEC the process runs
+// with the spawn environment, where NSDocumentDirectory resolves to
+// /var/mobile/Documents (denied by the retained sandbox); the spawn carries the
+// real container path in TERMINUS_ROOT_DOCS.
+static NSString *DOTerminusDocsPath(void)
+{
+    const char *override = getenv("TERMINUS_ROOT_DOCS");
+    if (override && override[0]) return [NSString stringWithUTF8String:override];
+    NSString *path = [[[[NSFileManager defaultManager]
+        URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask]
+        firstObject] path];
+    return path ?: @"";
+}
+
 // Dumps the entitlements the running (ESign-signed) process actually has.
 // csops op 7 returns the AMFI os_entitlements XML blob, so this is the view
 // the kernel and sandbox use, not just what was in the IPA before signing.
@@ -659,10 +673,8 @@ static void DOTerminusCopyCrashReports(void)
 // Documents, where the Files app can reach them on the next launch.
 static void DOTerminusPublishTmpBreadcrumbs(NSString *tag)
 {
-    NSArray<NSString *> *documents = NSSearchPathForDirectoriesInDomains(
-        NSDocumentDirectory, NSUserDomainMask, YES);
-    if (!documents.count) return;
-    NSString *docs = documents.firstObject;
+    NSString *docs = DOTerminusDocsPath();
+    if (!docs.length) return;
     NSArray<NSArray<NSString *> *> *files = @[
         @[ @"/private/var/tmp/terminus.root.enter", @"terminus.root.enter" ],
         @[ @"/private/var/tmp/terminus.log", @"terminus.tmp.prev.log" ],
@@ -1259,7 +1271,7 @@ static void DOTerminusApplySignedBinaries(void)
 static void DOTerminusRunAmfiProbe(void)
 {
     NSString *bundlePath = [NSBundle mainBundle].bundlePath;
-    NSString *docsPath = [[[[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject] path] ?: @"";
+    NSString *docsPath = DOTerminusDocsPath();
     NSString *outPath = [docsPath stringByAppendingPathComponent:@"jbtool.out"];
     NSFileManager *fm = [NSFileManager defaultManager];
     [fm removeItemAtPath:outPath error:nil];
@@ -2047,9 +2059,7 @@ void *boomerang_server(struct boomerang_info *info)
             if (sbxResult == 0) {
                 terminusSBXEscaped = YES;
                 DOTerminusLogSBXReadTest();
-                NSString *docsForProbes = [[[[NSFileManager defaultManager]
-                    URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask]
-                    firstObject] path] ?: @"";
+                NSString *docsForProbes = DOTerminusDocsPath();
                 DOTerminusCheckExecMarker(docsForProbes);
                 DOTerminusCopyCrashReports();
                 DOTerminusPublishTmpBreadcrumbs(@"post-sbx");
@@ -2109,7 +2119,7 @@ void *boomerang_server(struct boomerang_info *info)
             }
         }
         else if (gJBTerminusSetExecSpawn) {
-            NSString *docsPath = [[[[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject] path] ?: @"";
+            NSString *docsPath = DOTerminusDocsPath();
             NSString *docsEnv = [NSString stringWithFormat:@"TERMINUS_ROOT_DOCS=%@", docsPath];
             // SETEXEC replaces this process, so there is no parent left to
             // release the root child. Pre-create the go marker it waits for.

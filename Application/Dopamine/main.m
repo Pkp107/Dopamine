@@ -126,6 +126,28 @@ static void TerminusRootChildCloseFanFds(void)
     }
 }
 
+// The tight copy polls write a heartbeat line per poller (terminus.tight.log
+// in Documents). Mirror the tail into the root-child log so a missed transition
+// shows whether each poller was running and what it read.
+static void TerminusRootChildAppendLog(NSString *line);
+static void TerminusRootChildLogTightHeartbeat(NSString *documentsDirectory)
+{
+    NSString *path = [documentsDirectory stringByAppendingPathComponent:@"terminus.tight.log"];
+    NSString *content = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+    if (!content.length) {
+        TerminusRootChildAppendLog(@"root child: tight hb empty");
+        return;
+    }
+    NSArray<NSString *> *lines = [content componentsSeparatedByString:@"\n"];
+    NSUInteger count = lines.count;
+    NSUInteger first = (count > 16) ? (count - 16) : 0;
+    for (NSUInteger i = first; i < count; i++) {
+        NSString *line = lines[i];
+        if (!line.length) continue;
+        TerminusRootChildAppendLog([@"root child: tight hb " stringByAppendingString:line]);
+    }
+}
+
 static int TerminusRootChildNextAttempt(NSString *documentsDirectory)
 {
     NSString *path = [documentsDirectory stringByAppendingPathComponent:@"terminus.root.attempts"];
@@ -254,6 +276,7 @@ int main(int argc, char * argv[]) {
         TerminusRootChildCloseFanFds();
         TerminusRootChildAppendLog([NSString stringWithFormat:@"root child: start uid=%d euid=%d gid=%d egid=%d",
             getuid(), geteuid(), getgid(), getegid()]);
+        TerminusRootChildLogTightHeartbeat(documentsDirectory);
         if (geteuid() != 0) {
             // The SETEXEC replaced the process image, but the setuid-root
             // transition did not land: this image is still the app as uid 501.

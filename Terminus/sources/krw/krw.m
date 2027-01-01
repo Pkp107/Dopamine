@@ -10,6 +10,7 @@
 #import <sys/sysctl.h>
 #import <sys/time.h>
 #import <string.h>
+#import <stdlib.h>
 #import <unistd.h>
 
 static NSString *const KRWErrorDomain = @"com.0xjohnny.krw";
@@ -407,9 +408,21 @@ static void KSLideLogToContext(void *opaque, const char *message) {
 }
 
 - (NSURL *)documentsURL {
-    return [[[NSFileManager defaultManager]
+    // After a SETEXEC the process image runs with the spawn environment, where
+    // NSDocumentDirectory no longer resolves to the app container (it resolves
+    // to /var/mobile/Documents, which the retained sandbox denies). The spawn
+    // passes the real container Documents in TERMINUS_ROOT_DOCS; use it for the
+    // slide cache and the KASLR disclosure work file.
+    const char *override = getenv("TERMINUS_ROOT_DOCS");
+    if (override && override[0]) {
+        return [NSURL fileURLWithPath:[NSString stringWithUTF8String:override]
+                          isDirectory:YES];
+    }
+    NSURL *documents = [[[NSFileManager defaultManager]
         URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask]
         firstObject];
+    if (documents) return documents;
+    return [NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES];
 }
 
 - (NSURL *)slideCacheURL {
