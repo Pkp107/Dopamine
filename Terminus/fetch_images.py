@@ -10,6 +10,7 @@ Writes <out>/kernelcache, <out>/sptm.img4, <out>/txm.img4
 """
 import plistlib
 import sys
+import time
 
 URL = ("https://updates.cdn-apple.com/2026FallFCS/"
        "d79065c6-1467-4207-b204-4c8f9d080aa1/"
@@ -22,11 +23,7 @@ OUTPUTS = {
 }
 
 
-def main() -> int:
-    if len(sys.argv) != 2:
-        print("usage: fetch_images.py <output-directory>", file=sys.stderr)
-        return 2
-    out_dir = sys.argv[1]
+def fetch_once(out_dir: str) -> int:
     import os
 
     import remotezip
@@ -61,6 +58,26 @@ def main() -> int:
                 handle.write(data)
             print(f"{member} -> {path} ({len(data)} bytes)")
     return 0
+
+
+def main() -> int:
+    if len(sys.argv) != 2:
+        print("usage: fetch_images.py <output-directory>", file=sys.stderr)
+        return 2
+    out_dir = sys.argv[1]
+    # The Apple CDN occasionally answers a range request with 501
+    # ("Unsupported client range"); the same request succeeds a little later.
+    last = 1
+    for attempt in range(1, 7):
+        try:
+            return fetch_once(out_dir)
+        except Exception as error:  # remotezip.RemoteIOError, HTTPError, ...
+            last = 1
+            print(f"fetch_images attempt {attempt} failed: {error}",
+                  file=sys.stderr)
+            if attempt < 6:
+                time.sleep(5 * attempt)
+    return last
 
 
 if __name__ == "__main__":
