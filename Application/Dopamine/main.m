@@ -23,6 +23,12 @@
 #import <stdlib.h>
 #import <sys/qos.h>
 #import <sys/stat.h>
+#import <sys/socket.h>
+#import <sys/un.h>
+#import <sys/wait.h>
+#import <spawn.h>
+#import <poll.h>
+#import <signal.h>
 
 static NSString *gTerminusRootChildLogPath = nil;
 
@@ -256,6 +262,260 @@ static int TerminusAppExecHelperMain(int fd)
     return -1;
 }
 
+// ---------------------------------------------------------------------------
+// Terminus root daemon (launchd-root child, uid 0)
+//
+// After the jailbreak flow finishes, the launchd-spawned uid-0 child stays
+// alive as a small root command server instead of exiting. Sileo's giveMeRoot
+// is replaced in the signed PB pack (Terminus/helpers/givemeroot_bridge.c) by
+// a bridge that forwards `giveMeRoot <cmd> [args...]` to this server, because
+// CONFIG_SETUID=0 makes the stock setuid giveMeRoot path unable to obtain root.
+//
+// Protocol over AF_UNIX SOCK_STREAM (one request per connection):
+//   request:  u32 magic 'TRM1' (0x314D5254), u32 argc, u32 envc,
+//             argc x [u32 len, len bytes], envc x [u32 len, len bytes]
+//   response: frames [u8 type][u32 len][len bytes]
+//             type 1 = stdout, 2 = stderr, 3 = status (len 4: exit code or
+//             128+signal), sent last.
+// Listeners: /var/tmp/terminus-rootd.sock (always) and
+// <Sileo data container>/tmp/.terminus-rootd.sock (the sandboxed bridge can
+// only reach its own container).
+// ---------------------------------------------------------------------------
+
+#define TRD_MAGIC 0x314D5254u
+#define TRD_MAX_ARGS 64
+#define TRD_MAX_STR 8192
+
+static void TerminusRootDaemonLog(NSString *line)
+{
+    TerminusRootChildAppendLog([@"root daemon: " stringByAppendingString:line]);
+}
+
+static BOOL TRDReadFull(int fd, void *buf, size_t len)
+{
+    size_t got = 0;
+    while (got < len) {
+        ssize_t n = read(fd, (char *)buf + got, len - got);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return NO;
+        got += (size_t)n;
+    }
+    return YES;
+}
+
+static BOOL TRDWriteFull(int fd, const void *buf, size_t len)
+{
+    size_t sent = 0;
+    while (sent < len) {
+        ssize_t n = write(fd, (const char *)buf + sent, len - sent);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return NO;
+        sent += (size_t)n;
+    }
+    return YES;
+}
+
+static BOOL TRDSendFrame(int fd, uint8_t type, const void *data, uint32_t len)
+{
+    uint8_t header[5];
+    header[0] = type;
+    memcpy(header + 1, &len, 4);
+    if (!TRDWriteFull(fd, header, 5)) return NO;
+    return len ? TRDWriteFull(fd, data, len) : YES;
+}
+
+static int TRDListenAt(const char *path)
+{
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    if (strlen(path) >= sizeof(addr.sun_path)) { close(fd); return -1; }
+    strlcpy(addr.sun_path, path, sizeof(addr.sun_path));
+    unlink(path);
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) { close(fd); return -1; }
+    chmod(path, 0666);
+    if (listen(fd, 16) != 0) { close(fd); return -1; }
+    return fd;
+}
+
+static NSString *TRDSileoTmpDirectory(void)
+{
+    NSString *base = @"/var/mobile/Containers/Data/Application";
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSArray<NSString *> *names = [fm contentsOfDirectoryAtPath:base error:nil];
+    for (NSString *name in names) {
+        NSString *dir = [base stringByAppendingPathComponent:name];
+        NSString *meta = [dir stringByAppendingPathComponent:@".com.apple.mobile_container_manager.metadata.plist"];
+        NSData *data = [NSData dataWithContentsOfFile:meta];
+        if (!data) continue;
+        id plist = [NSPropertyListSerialization propertyListWithData:data options:0 format:NULL error:nil];
+        if (![plist isKindOfClass:[NSDictionary class]]) continue;
+        NSString *ident = [(NSDictionary *)plist objectForKey:@"MCMMetadataIdentifier"];
+        if ([ident isEqualToString:@"org.coolstar.sileo"]) {
+            NSString *tmp = [dir stringByAppendingPathComponent:@"tmp"];
+            [fm createDirectoryAtPath:tmp withIntermediateDirectories:YES attributes:nil error:nil];
+            return tmp;
+        }
+    }
+    return nil;
+}
+
+// Reads one length-prefixed string (max TRD_MAX_STR) into a fresh allocation.
+static char *TRDReadString(int fd)
+{
+    uint32_t len = 0;
+    if (!TRDReadFull(fd, &len, 4) || len > TRD_MAX_STR) return NULL;
+    char *s = malloc((size_t)len + 1);
+    if (!s) return NULL;
+    if (len && !TRDReadFull(fd, s, len)) { free(s); return NULL; }
+    s[len] = 0;
+    return s;
+}
+
+static void TerminusRootDaemonHandle(int cfd)
+{
+    uint32_t magic = 0, argc = 0, envc = 0;
+    char *argv[TRD_MAX_ARGS + 2];
+    char *envp[TRD_MAX_ARGS + 4];
+    int argn = 0, envn = 0;
+    memset(argv, 0, sizeof(argv));
+    memset(envp, 0, sizeof(envp));
+    BOOL ok = TRDReadFull(cfd, &magic, 4) && magic == TRD_MAGIC &&
+        TRDReadFull(cfd, &argc, 4) && argc > 0 && argc <= TRD_MAX_ARGS &&
+        TRDReadFull(cfd, &envc, 4) && envc <= TRD_MAX_ARGS;
+    for (uint32_t i = 0; ok && i < argc; i++) {
+        char *s = TRDReadString(cfd);
+        if (!s) { ok = NO; break; }
+        argv[argn++] = s;
+    }
+    for (uint32_t i = 0; ok && i < envc; i++) {
+        char *s = TRDReadString(cfd);
+        if (!s) { ok = NO; break; }
+        envp[envn++] = s;
+    }
+    if (!ok) {
+        TerminusRootDaemonLog(@"malformed request");
+        TRDSendFrame(cfd, 3, &(int32_t){-1}, 4);
+        goto out;
+    }
+    {
+        BOOL havePath = NO, haveHome = NO;
+        for (int i = 0; i < envn; i++) {
+            if (!strncmp(envp[i], "PATH=", 5)) havePath = YES;
+            if (!strncmp(envp[i], "HOME=", 5)) haveHome = YES;
+        }
+        if (!havePath) envp[envn++] = strdup("PATH=/var/jb/usr/bin:/var/jb/bin:/usr/bin:/bin:/usr/sbin:/sbin");
+        if (!haveHome) envp[envn++] = strdup("HOME=/var/root");
+    }
+    TerminusRootDaemonLog([NSString stringWithFormat:@"run %s (argc=%d)", argv[0], argn]);
+
+    int outPipe[2] = {-1, -1}, errPipe[2] = {-1, -1};
+    BOOL haveOut = pipe(outPipe) == 0;
+    BOOL haveErr = pipe(errPipe) == 0;
+    int32_t status = -1;
+    if (haveOut && haveErr) {
+        posix_spawn_file_actions_t actions;
+        posix_spawnattr_t attr;
+        posix_spawn_file_actions_init(&actions);
+        posix_spawnattr_init(&attr);
+        posix_spawnattr_setflags(&attr, POSIX_SPAWN_CLOEXEC_DEFAULT);
+        posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+        posix_spawn_file_actions_adddup2(&actions, outPipe[1], STDOUT_FILENO);
+        posix_spawn_file_actions_adddup2(&actions, errPipe[1], STDERR_FILENO);
+        pid_t pid = 0;
+        int r = posix_spawn(&pid, argv[0], &actions, &attr,
+            (char *const *)argv, (char *const *)envp);
+        posix_spawn_file_actions_destroy(&actions);
+        posix_spawnattr_destroy(&attr);
+        close(outPipe[1]);
+        close(errPipe[1]);
+        if (r != 0) {
+            TerminusRootDaemonLog([NSString stringWithFormat:@"spawn %s failed errno=%d", argv[0], r]);
+            status = -r;
+        } else {
+            // Relay both pipes as frames until EOF, then the status frame.
+            struct pollfd fds[2] = {{outPipe[0], POLLIN, 0}, {errPipe[0], POLLIN, 0}};
+            int openCount = 2;
+            uint8_t buf[4096];
+            while (openCount > 0) {
+                int pr = poll(fds, 2, -1);
+                if (pr <= 0) { if (pr < 0 && errno == EINTR) continue; break; }
+                for (int i = 0; i < 2; i++) {
+                    if (fds[i].fd < 0 || !(fds[i].revents & (POLLIN | POLLHUP | POLLERR))) continue;
+                    ssize_t n = read(fds[i].fd, buf, sizeof(buf));
+                    if (n > 0) {
+                        if (!TRDSendFrame(cfd, i == 0 ? 1 : 2, buf, (uint32_t)n)) { openCount = 0; break; }
+                    } else if (n == 0 || (n < 0 && errno != EINTR && errno != EAGAIN)) {
+                        close(fds[i].fd);
+                        fds[i].fd = -1;
+                        openCount--;
+                    }
+                }
+            }
+            if (fds[0].fd >= 0) close(fds[0].fd);
+            if (fds[1].fd >= 0) close(fds[1].fd);
+            int wstatus = 0;
+            while (waitpid(pid, &wstatus, 0) < 0 && errno == EINTR) {}
+            if (WIFEXITED(wstatus)) status = WEXITSTATUS(wstatus);
+            else if (WIFSIGNALED(wstatus)) status = 128 + WTERMSIG(wstatus);
+        }
+    }
+    if (outPipe[0] >= 0) close(outPipe[0]);
+    if (errPipe[0] >= 0) close(errPipe[0]);
+    TRDSendFrame(cfd, 3, &status, 4);
+    TerminusRootDaemonLog([NSString stringWithFormat:@"%s done status=%d", argv[0], status]);
+out:
+    for (int i = 0; i < argn; i++) free(argv[i]);
+    for (int i = 0; i < envn; i++) free(envp[i]);
+    close(cfd);
+}
+
+__attribute__((noreturn))
+static void TerminusRootDaemonRun(void)
+{
+    signal(SIGPIPE, SIG_IGN);
+    NSString *logPath = [NSString stringWithString:gTerminusRootChildLogPath ?: @""];
+    (void)logPath;
+    int publicListener = TRDListenAt("/var/tmp/terminus-rootd.sock");
+    TerminusRootDaemonLog([NSString stringWithFormat:@"listening /var/tmp/terminus-rootd.sock fd=%d", publicListener]);
+    int sileoListener = -1;
+    NSDate *lastScan = [NSDate distantPast];
+    for (;;) {
+        if (sileoListener < 0 && [lastScan timeIntervalSinceNow] < -2.0) {
+            lastScan = [NSDate date];
+            @autoreleasepool {
+                NSString *tmp = TRDSileoTmpDirectory();
+                if (tmp) {
+                    NSString *sock = [tmp stringByAppendingPathComponent:@".terminus-rootd.sock"];
+                    sileoListener = TRDListenAt(sock.fileSystemRepresentation);
+                    TerminusRootDaemonLog([NSString stringWithFormat:@"sileo socket fd=%d", sileoListener]);
+                }
+            }
+        }
+        struct pollfd pfds[2];
+        int n = 0;
+        if (publicListener >= 0) {
+            pfds[n].fd = publicListener; pfds[n].events = POLLIN; pfds[n].revents = 0; n++;
+        }
+        if (sileoListener >= 0) {
+            pfds[n].fd = sileoListener; pfds[n].events = POLLIN; pfds[n].revents = 0; n++;
+        }
+        if (n == 0) { usleep(500000); continue; }
+        int pr = poll(pfds, (nfds_t)n, 2000);
+        if (pr <= 0) continue;
+        for (int i = 0; i < n; i++) {
+            if (!(pfds[i].revents & POLLIN)) continue;
+            int cfd = accept(pfds[i].fd, NULL, NULL);
+            if (cfd < 0) continue;
+            @autoreleasepool {
+                TerminusRootDaemonHandle(cfd);
+            }
+        }
+    }
+}
+
 int main(int argc, char * argv[]) {
     TerminusRootChildRawMarker("main-enter");
     if (argc >= 2 && !strcmp(argv[1], "--terminus-exec-helper")) {
@@ -368,6 +628,10 @@ int main(int argc, char * argv[]) {
                 if (!error) {
                     TerminusRootChildAppendLog(@"root child: finalizing (userspace reboot)");
                     [jailbreaker finalize];
+                }
+                if (!error && getenv("TERMINUS_LAUNCHD_ROOT")) {
+                    TerminusRootChildAppendLog(@"root child: finalize done; staying alive as the root command daemon");
+                    TerminusRootDaemonRun();
                 }
                 if (!getenv("TERMINUS_LAUNCHD_ROOT")) {
                     void (*shutdownFn)(void) = (void (*)(void))dlsym(RTLD_DEFAULT, "terminus_krw_shutdown");

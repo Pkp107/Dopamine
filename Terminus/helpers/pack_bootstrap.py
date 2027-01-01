@@ -156,6 +156,31 @@ def patch_sileo(blob):
     return bytes(buf)
 
 
+def build_givemeroot_bridge(repo, out_path):
+    """Compile the Terminus giveMeRoot bridge (forwards to the root daemon).
+
+    Needs the iOS SDK toolchain (CI runs on macOS with xcrun). Returns True on
+    success and leaves the binary at out_path."""
+    import subprocess
+    src = os.path.join(repo, "Terminus", "helpers", "givemeroot_bridge.c")
+    if not os.path.exists(src):
+        print("pack_bootstrap: givemeroot_bridge.c missing")
+        return False
+    cmd = ["xcrun", "--sdk", "iphoneos", "clang", "-arch", "arm64",
+           "-miphoneos-version-min=15.0", "-O2", "-o", out_path, src]
+    try:
+        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    except Exception as e:
+        print("pack_bootstrap: bridge compile could not run: %s" % e)
+        return False
+    if r.returncode != 0:
+        print("pack_bootstrap: bridge compile failed: %s" % r.stdout.decode("utf-8", "replace")[-600:])
+        return False
+    with open(out_path, "rb") as f:
+        head = f.read(4)
+    return head in MACHO_MAGICS
+
+
 def patch_givemeroot(blob):
     if len(blob) != 52336:
         return None
@@ -221,7 +246,19 @@ def pack_sileo(packer, repo):
             f.write(data)
     if sileo_bin and gm_bin:
         ps = patch_sileo(sileo_bin)
-        pg = patch_givemeroot(gm_bin)
+        # giveMeRoot is our own bridge now: it forwards root commands to the
+        # launchd-spawned root daemon (CONFIG_SETUID=0 makes the stock setuid
+        # helper unable to gain root).
+        import tempfile
+        bridge_path = os.path.join(tempfile.gettempdir(), "terminus-givemeroot-bridge")
+        pg = None
+        if build_givemeroot_bridge(repo, bridge_path):
+            with open(bridge_path, "rb") as f:
+                pg = f.read()
+            print("pack_bootstrap: giveMeRoot replaced with Terminus root-daemon bridge (%d bytes)" % len(pg))
+        else:
+            pg = patch_givemeroot(gm_bin)
+            print("pack_bootstrap: WARNING giveMeRoot bridge build failed; using stock patched giveMeRoot")
         if ps and pg:
             packer.add("sileo", ps, "Applications/Sileo.app/Sileo")
             packer.add("givemeroot", pg, "Applications/Sileo.app/giveMeRoot")
