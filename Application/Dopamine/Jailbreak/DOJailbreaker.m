@@ -1584,7 +1584,18 @@ typedef NS_ENUM(NSInteger, JBErrorCode) {
         NSError *fsError = nil;
         [[NSFileManager defaultManager] contentsOfDirectoryAtPath:@"/var" error:&fsError];
         if (fsError) {
-            return [NSError errorWithDomain:JBErrorDomain code:JBErrorCodeFailedUnsandbox userInfo:@{NSLocalizedDescriptionKey:[NSString stringWithFormat:@"Root child cannot access /var (%@)", fsError.localizedDescription]}];
+            if ([self usingTerminusExploit]) {
+                // The retained app sandbox may still deny /var when the
+                // root child's own escape failed. Every later step reports its
+                // own failure and the finalisation (uicache SETEXEC) still runs,
+                // so keep going instead of ending the flow here.
+                DOTerminusLog([NSString stringWithFormat:
+                    @"stage: root child /var check failed (%@); continuing",
+                    fsError.localizedDescription]);
+            }
+            else {
+                return [NSError errorWithDomain:JBErrorDomain code:JBErrorCodeFailedUnsandbox userInfo:@{NSLocalizedDescriptionKey:[NSString stringWithFormat:@"Root child cannot access /var (%@)", fsError.localizedDescription]}];
+            }
         }
         setenv("HOME", "/var/root", true);
         setenv("CFFIXED_USER_HOME", "/var/root", true);
@@ -2521,9 +2532,19 @@ void *boomerang_server(struct boomerang_info *info)
     [[DOUIManager sharedInstance] sendLog:DOLocalizedString(@"Checking For Duplicate Apps") debug:NO];
     *errOut = [self ensureNoDuplicateApps];
     if (*errOut) {
-        [self cleanUpPostExploitation];
-        *showLogs = NO;
-        return;
+        if ([self terminusRootChild]) {
+            // Cosmetic LaunchServices consistency check; the jailbreak files
+            // and Sileo are already in place, so let finalize run.
+            DOTerminusLog([NSString stringWithFormat:
+                @"stage: ensureNoDuplicateApps failed on Terminus (%@); continuing",
+                (*errOut).localizedDescription]);
+            *errOut = nil;
+        }
+        else {
+            [self cleanUpPostExploitation];
+            *showLogs = NO;
+            return;
+        }
     }
     *errOut = [self cleanUpPostExploitation];
 
