@@ -543,7 +543,7 @@ NSString *const bootstrapErrorDomain = @"BootstrapErrorDomain";
         strcmp(terminusRootExec, "0") != 0 && geteuid() == 0;
     if (terminusRootChild) {
         NSLog(@"[Terminus] bootstrap: finalize skipped on Terminus root child (prep_bootstrap=%d)",
-            [[NSFileManager defaultManager] fileExistsAtPath:JBROOT_PATH(@"/prep_bootstrap.sh")]]);
+            [[NSFileManager defaultManager] fileExistsAtPath:JBROOT_PATH(@"/prep_bootstrap.sh")]);
         return nil;
     }
 
