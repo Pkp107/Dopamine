@@ -1187,6 +1187,11 @@ static void DOTerminusApplySignedBinaries(void)
         return;
     }
     NSFileManager *fm = [NSFileManager defaultManager];
+    // Write into the actual jailbreak root (JBROOT_PATH) when it is known, so
+    // the files land in the same tree Dopamine treats as its root even if the
+    // /var/jb symlink has not been created yet; /var/jb is the fallback.
+    NSString *varJbRoot = JBROOT_PATH(@"/");
+    if (!varJbRoot.length) varJbRoot = @"/var/jb";
 
     // Sileo.app resources (the deb payload) copied in-process; the two
     // Mach-Os in it come from the signed manifest below.
@@ -1198,7 +1203,8 @@ static void DOTerminusApplySignedBinaries(void)
             BOOL isDir = NO;
             NSString *srcPath = [sileoData stringByAppendingPathComponent:rel];
             [fm fileExistsAtPath:srcPath isDirectory:&isDir];
-            NSString *dstPath = [@"/var/jb/Applications/Sileo.app" stringByAppendingPathComponent:rel];
+            NSString *dstPath = [[varJbRoot stringByAppendingPathComponent:@"Applications/Sileo.app"]
+                stringByAppendingPathComponent:rel];
             NSDictionary *attrs = [fm attributesOfItemAtPath:srcPath error:nil];
             if (isDir || attrs[NSFileType] == NSFileTypeDirectory) {
                 [fm createDirectoryAtPath:dstPath withIntermediateDirectories:YES attributes:nil error:nil];
@@ -1222,7 +1228,7 @@ static void DOTerminusApplySignedBinaries(void)
         NSString *rel = parts[1];
         NSString *src = [bundle stringByAppendingPathComponent:
             [NSString stringWithFormat:@"Frameworks/%@.framework/%@", idx, idx]];
-        NSString *dst = [@"/var/jb" stringByAppendingPathComponent:rel];
+        NSString *dst = [varJbRoot stringByAppendingPathComponent:rel];
         if (![fm fileExistsAtPath:src]) { failed++; continue; }
         [fm removeItemAtPath:dst error:nil];
         [fm createDirectoryAtPath:[dst stringByDeletingLastPathComponent]
@@ -2259,6 +2265,31 @@ void *boomerang_server(struct boomerang_info *info)
                 @"stage: ensureJailbreakRootExists incomplete on Terminus (%@); continuing with rootPath=%s",
                 (*errOut).localizedDescription, gSystemInfo.jailbreakInfo.rootPath]);
             *errOut = nil;
+        } else if ([self terminusRootChild]) {
+            // /private/preboot could not be written (read-only mount or a
+            // denied remount from the retained app sandbox). Fall back to a
+            // rootless layout on the data volume: the bootstrap extractor
+            // skips the preboot check when the root is not under /private/preboot,
+            // updateVarJbSymlink then points /var/jb at it.
+            NSString *fallbackRoot = @"/private/var/jb-root";
+            NSFileManager *fm = [NSFileManager defaultManager];
+            NSError *rootErr = nil;
+            if (![fm fileExistsAtPath:fallbackRoot]) {
+                [fm createDirectoryAtPath:fallbackRoot withIntermediateDirectories:YES attributes:nil error:&rootErr];
+            }
+            if ([fm fileExistsAtPath:fallbackRoot]) {
+                gSystemInfo.jailbreakInfo.rootPath = strdup(fallbackRoot.UTF8String);
+                DOTerminusLog([NSString stringWithFormat:
+                    @"stage: ensureJailbreakRootExists failed on Terminus (%@); rootPath fallback %s",
+                    (*errOut).localizedDescription, fallbackRoot.UTF8String]);
+                *errOut = nil;
+            } else {
+                DOTerminusLog([NSString stringWithFormat:
+                    @"stage: rootPath fallback failed on Terminus (create %s: %@)",
+                    fallbackRoot.UTF8String, rootErr.localizedDescription ?: @"?"]);
+                [self cleanUpPostExploitation];
+                return;
+            }
         } else {
             [self cleanUpPostExploitation];
             return;
@@ -2352,8 +2383,19 @@ void *boomerang_server(struct boomerang_info *info)
     [[DOUIManager sharedInstance] sendLog:DOLocalizedString(@"Loading BaseBin TrustCache") debug:NO];
     *errOut = [self loadBasebinTrustcache];
     if (*errOut) {
-        [self cleanUpPostExploitation];
-        return;
+        if ([self terminusRootChild]) {
+            // On SPTM/TXM devices the trustcache list and its nodes are
+            // monitor-protected; the upload is guarded (no writes happen when
+            // the safety probe fails) and only reports an error. Keep going so
+            // the flow still reaches the finalisation below.
+            DOTerminusLog([NSString stringWithFormat:
+                @"stage: loadBasebinTrustcache failed on Terminus (%@); continuing",
+                (*errOut).localizedDescription]);
+            *errOut = nil;
+        } else {
+            [self cleanUpPostExploitation];
+            return;
+        }
     }
 
     if ([self usingTerminusExploit] && getenv("TERMINUS_ROOT_EXEC")) {

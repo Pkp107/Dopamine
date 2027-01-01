@@ -265,11 +265,27 @@ NSString *const bootstrapErrorDomain = @"BootstrapErrorDomain";
 {
     [[DOUIManager sharedInstance] sendLog:@"Updating BaseBin" debug:NO];
 
-    // Ensure /private/preboot is mounted writable (Not writable by default on iOS <=15)
-    NSError *error = [self ensurePrivatePrebootIsWritable];
-    if (error) {
-        completion(error);
+    // The paths below are built from JBROOT_PATH; without a root path the
+    // permission fixup loop below would never reach "/" and spin forever.
+    NSString *rootPathString = JBROOT_PATH(@"/");
+    if (!rootPathString.length) {
+        completion([NSError errorWithDomain:bootstrapErrorDomain code:BootstrapErrorCodeFailedReplacing userInfo:@{NSLocalizedDescriptionKey : @"No jailbreak root path"}]);
         return;
+    }
+
+    // Ensure /private/preboot is mounted writable (Not writable by default on iOS <=15).
+    // A root on the data volume (Terminus fallback when preboot is read-only) does not
+    // depend on preboot at all, so the check/remount is skipped for it.
+    NSError *error = nil;
+    if ([rootPathString hasPrefix:@"/private/preboot/"]) {
+        error = [self ensurePrivatePrebootIsWritable];
+        if (error) {
+            completion(error);
+            return;
+        }
+    }
+    else {
+        NSLog(@"[Terminus] bootstrap: preboot check skipped for root %@", rootPathString);
     }
     
     [self fixupPathPermissions];
