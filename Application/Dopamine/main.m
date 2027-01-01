@@ -251,10 +251,14 @@ int main(int argc, char * argv[]) {
                     ? [NSString stringWithFormat:@"root child: flow error: %@", error.localizedDescription]
                     : @"root child: flow finished");
                 if (getenv("TERMINUS_DEBUG_SERVER")) {
-                    // Diagnostic build: keep the carrier and this process alive,
-                    // expose the web console, and do not userspace-reboot.
+                    // Diagnostic web console. TerminusDebugServerStart blocks in
+                    // its accept() loop, so it must not run on this thread: the
+                    // finalisation below (SETEXEC uicache, carrier shutdown)
+                    // has to proceed regardless.
                     TerminusRootChildAppendLog(@"root child: starting debug server");
-                    TerminusDebugServerStart(gTerminusRootChildLogPath);
+                    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                        TerminusDebugServerStart(gTerminusRootChildLogPath);
+                    });
                 }
                 if (!error) {
                     TerminusRootChildAppendLog(@"root child: finalizing (userspace reboot)");
