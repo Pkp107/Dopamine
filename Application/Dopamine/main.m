@@ -33,6 +33,11 @@
 static NSString *gTerminusRootChildLogPath = nil;
 
 extern void TerminusDebugServerStart(NSString *logPath);
+// libjailbreak logger hook and the Terminus.framework log function. The
+// launchd-spawned root child never runs exploit_init, so it wires the hook
+// itself to get DOJailbreaker's DOTerminusLog lines into terminus.root.log.
+extern void (*gJBTerminusLogLine)(const char *line);
+extern void terminus_log_line(const char *line);
 
 // Raw, Foundation-free breadcrumb for the SETEXEC root transition. Nothing in
 // the parent or the exec'd image logs between the last image_params write and
@@ -532,6 +537,7 @@ int main(int argc, char * argv[]) {
             ? [NSString stringWithUTF8String:docsEnv]
             : [[[[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject] path];
         gTerminusRootChildLogPath = [documentsDirectory stringByAppendingPathComponent:@"terminus.root.log"];
+        if (!gJBTerminusLogLine) gJBTerminusLogLine = terminus_log_line;
         {
             NSString *pidPath = [documentsDirectory stringByAppendingPathComponent:@"terminus.root.pid"];
             [[NSString stringWithFormat:@"%d\n", getpid()] writeToFile:pidPath atomically:YES

@@ -2102,6 +2102,19 @@ void *boomerang_server(struct boomerang_info *info)
     BOOL terminusSBXEscaped = NO;
     BOOL terminusExecEscaped = NO;
     if ([self usingTerminusExploit]) {
+        if (getenv("TERMINUS_LAUNCHD_ROOT")) {
+            // The launchd-spawned root child owns no kernel primitives: the
+            // parent process holds the Terminus carrier and serves requests
+            // over the Documents mailbox. Any kernel read here would go
+            // through unset function pointers (or uninitialised kread64
+            // results), so only the pure-userspace diagnostics run.
+            DOTerminusDumpEntitlements();
+            terminusExecAllowed = DOTerminusDumpSandboxChecks();
+            terminusAppExecAllowed = gDOTerminusAppExecAllowed;
+            terminusForkAllowed = gDOTerminusSandboxForkAllowed;
+            DOTerminusLog(@"stage: launchd root child; kernel diagnostics skipped (no local primitives)");
+        }
+        else {
         DOTerminusDumpEntitlements();
         DOTerminusDumpKernelSandboxState();
         terminusExecAllowed = DOTerminusDumpSandboxChecks();
@@ -2142,6 +2155,7 @@ void *boomerang_server(struct boomerang_info *info)
                 terminusSBXEscaped, terminusExecEscaped, terminusForkAllowed,
                 terminusExecAllowed, terminusAppExecAllowed]);
             }
+        }
         }
     }
 
