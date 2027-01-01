@@ -272,11 +272,22 @@ int main(int argc, char * argv[]) {
             ? [NSString stringWithUTF8String:docsEnv]
             : [[[[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject] path];
         gTerminusRootChildLogPath = [documentsDirectory stringByAppendingPathComponent:@"terminus.root.log"];
+        {
+            NSString *pidPath = [documentsDirectory stringByAppendingPathComponent:@"terminus.root.pid"];
+            [[NSString stringWithFormat:@"%d\n", getpid()] writeToFile:pidPath atomically:YES
+                encoding:NSUTF8StringEncoding error:nil];
+        }
         NSSetUncaughtExceptionHandler(TerminusRootChildExceptionHandler);
         TerminusRootChildCloseFanFds();
         TerminusRootChildAppendLog([NSString stringWithFormat:@"root child: start uid=%d euid=%d gid=%d egid=%d",
             getuid(), geteuid(), getgid(), getegid()]);
         TerminusRootChildLogTightHeartbeat(documentsDirectory);
+        if (geteuid() != 0 && getenv("TERMINUS_LAUNCHD_ROOT")) {
+            TerminusRootChildAppendLog([NSString stringWithFormat:
+                @"root child: launchd spawn did not grant root (uid=%d euid=%d), exiting",
+                getuid(), geteuid()]);
+            return 15;
+        }
         if (geteuid() != 0) {
             // The SETEXEC replaced the process image, but the setuid-root
             // transition did not land: this image is still the app as uid 501.
@@ -358,8 +369,10 @@ int main(int argc, char * argv[]) {
                     TerminusRootChildAppendLog(@"root child: finalizing (userspace reboot)");
                     [jailbreaker finalize];
                 }
-                void (*shutdownFn)(void) = (void (*)(void))dlsym(RTLD_DEFAULT, "terminus_krw_shutdown");
-                if (shutdownFn) shutdownFn();
+                if (!getenv("TERMINUS_LAUNCHD_ROOT")) {
+                    void (*shutdownFn)(void) = (void (*)(void))dlsym(RTLD_DEFAULT, "terminus_krw_shutdown");
+                    if (shutdownFn) shutdownFn();
+                }
                 TerminusRootChildAppendLog(@"root child: exit");
                 if (!error) exitCode = 0;
             }

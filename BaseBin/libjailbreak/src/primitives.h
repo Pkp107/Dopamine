@@ -80,6 +80,17 @@ extern jb_terminus_root_exec_t gJBTerminusRootExec;
 typedef int (*jb_terminus_setexec_spawn_t)(const char *executablePath, char *const argv[], char *const envp[]);
 extern jb_terminus_setexec_spawn_t gJBTerminusSetExecSpawn;
 
+// Launchd RemoteCall root spawn: installs a guarded exception session on a
+// launchd thread and makes launchd posix_spawn the app binary as a root child.
+// Returns 0 when launchd reported success, negative on preflight/session
+// failure, positive with the posix_spawn error code when the kernel refused.
+typedef int (*jb_terminus_launchd_root_t)(const char *executablePath, const char *documentsPath);
+extern jb_terminus_launchd_root_t gJBTerminusLaunchdRoot;
+
+// Uploads a trustcache_file_v1 as the BASEBIN trustcache from the app process.
+typedef int (*jb_terminus_trust_file_t)(const char *path);
+extern jb_terminus_trust_file_t gJBTerminusTrustFile;
+
 // Optional stdout/stderr redirect for the next POSIX_SPAWN_SETEXEC image.
 // The file actions are installed before the gate action, while the fake vfs
 // context still carries the caller's own (sandbox-escaped) credential, so a

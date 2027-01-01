@@ -691,6 +691,51 @@ static void DOTerminusPublishTmpBreadcrumbs(NSString *tag)
     }
 }
 
+
+// Kernel request mailbox served by the parent app (Terminus launchd path).
+// The root child has no kernel primitives of its own; trustcache work and
+// carrier shutdown are requested from the parent that still owns krw.
+static int DOTerminusKernelRequest(NSString *op, NSString *arg, int timeoutMs)
+{
+    NSString *docs = DOTerminusDocsPath();
+    if (!docs.length || !op.length) return -1;
+    NSString *reqPath = [docs stringByAppendingPathComponent:@"terminus.kern.req"];
+    NSString *respPath = [docs stringByAppendingPathComponent:@"terminus.kern.resp"];
+    static long long sequence = 0;
+    sequence++;
+    long long tag = (long long)([[NSDate date] timeIntervalSince1970] * 1000.0)
+        + (long long)getpid() * 1000 + (sequence % 1000);
+    NSString *payload = [NSString stringWithFormat:@"%lld\n%@\n%@\n",
+        tag, op, arg ?: @""];
+    [[NSFileManager defaultManager] removeItemAtPath:respPath error:nil];
+    NSError *writeError = nil;
+    if (![payload writeToFile:reqPath atomically:YES
+                     encoding:NSUTF8StringEncoding error:&writeError]) {
+        DOTerminusLog(@"kernreq: write failed: %@", writeError.localizedDescription);
+        return -2;
+    }
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:(timeoutMs / 1000.0)];
+    while ([deadline timeIntervalSinceNow] > 0) {
+        NSString *resp = [NSString stringWithContentsOfFile:respPath
+                                                   encoding:NSUTF8StringEncoding
+                                                      error:nil];
+        if (resp.length) {
+            NSArray *lines = [resp componentsSeparatedByString:@"\n"];
+            if (lines.count >= 2 && [lines[0] longLongValue] == tag) {
+                return [lines[1] intValue];
+            }
+        }
+        usleep(100000);
+    }
+    DOTerminusLog(@"kernreq: %@ timed out", op);
+    return -3;
+}
+
+void DOTerminusKernelShutdownParent(void)
+{
+    DOTerminusKernelRequest(@"shutdown", @"", 15000);
+}
+
 // Reads the pid recorded by the previous root-transition attempt and reports
 // whether that process still exists (kill(pid, 0) and KERN_PROC_PID). A
 // vanished pid after a SETEXEC attempt means the old image died in the kernel;
@@ -1499,6 +1544,14 @@ typedef NS_ENUM(NSInteger, JBErrorCode) {
         }
     }
     
+    if (getenv("TERMINUS_LAUNCHD_ROOT")) {
+        // The launchd-spawned root child has no ANE access of its own; the
+        // parent process keeps the carrier and answers kernel requests.
+        DOTerminusLog(@"stage: launchd root child; kernel work served by the parent");
+        jbinfo_initialize_boot_constants();
+        return nil;
+    }
+
     [[DOUIManager sharedInstance] sendLog:[NSString stringWithFormat:DOLocalizedString(@"Exploiting Kernel (%@)"), kernelExploit.name] debug:NO];
     if ([kernelExploit load] != 0) return [NSError errorWithDomain:JBErrorDomain code:JBErrorCodeFailedLoadingExploit userInfo:@{NSLocalizedDescriptionKey:[NSString stringWithFormat:@"Failed to load kernel exploit: %s", dlerror()]}];
     if ([kernelExploit run] != 0) return [NSError errorWithDomain:JBErrorDomain code:JBErrorCodeFailedExploitation userInfo:@{NSLocalizedDescriptionKey:@"Failed to exploit kernel"}];
@@ -1701,6 +1754,11 @@ typedef NS_ENUM(NSInteger, JBErrorCode) {
 - (NSError *)ensureDevModeEnabled
 {
     DOTerminusLog(@"stage: ensure dev mode");
+    if (!gPrimitives.kreadbuf) {
+        DOTerminusLog(@"stage: dev mode check skipped (no kernel primitives)");
+        return nil;
+    }
+
     if (@available(iOS 16.0, *)) {
         uint64_t developer_mode_storage = 0;
         if (ksymbol(developer_mode_enabled)) {
@@ -1734,6 +1792,15 @@ typedef NS_ENUM(NSInteger, JBErrorCode) {
 - (NSError *)loadBasebinTrustcache
 {
     DOTerminusLog(@"stage: load basebin trustcache");
+    if (getenv("TERMINUS_LAUNCHD_ROOT")) {
+        DOTerminusLog(@"stage: ask the parent to trust the jailbreak tree");
+        int r = DOTerminusKernelRequest(@"trust_dir", [NSString stringWithUTF8String:JBROOT_PATH("/")], 240000);
+        DOTerminusLog(@"stage: parent trust_dir result=%d", r);
+        if (r == 0) return nil;
+        return [NSError errorWithDomain:JBErrorDomain code:JBErrorCodeFailedBasebinTrustcache
+            userInfo:@{NSLocalizedDescriptionKey :
+                [NSString stringWithFormat:@"Parent trust_dir failed (%d)", r]}];
+    }
     trustcache_file_v1 *basebinTcFile = NULL;
     if (trustcache_file_build_from_path(JBROOT_PATH("/basebin/basebin.tc"), &basebinTcFile) == 0) {
         int r = trustcache_file_upload_with_uuid(basebinTcFile, BASEBIN_TRUSTCACHE_UUID);
@@ -2079,6 +2146,43 @@ void *boomerang_server(struct boomerang_info *info)
     }
 
     if ([self usingTerminusExploit] && geteuid() != 0) {
+        if (gJBTerminusLaunchdRoot) {
+            NSString *appPath = [NSBundle mainBundle].executablePath;
+            NSString *docsPath = DOTerminusDocsPath();
+            NSString *bundlePath = [NSBundle mainBundle].bundlePath;
+            NSString *tcPath = [bundlePath stringByAppendingPathComponent:@"basebin.tc"];
+            if (gJBTerminusTrustFile &&
+                [[NSFileManager defaultManager] fileExistsAtPath:tcPath]) {
+                int tr = gJBTerminusTrustFile(tcPath.fileSystemRepresentation);
+                DOTerminusLog(@"stage: parent basebin trustcache upload -> %d", tr);
+            }
+            // The root child waits for a go marker before starting its flow;
+            // the parent stays alive here (kernel service thread) and writes it
+            // before the spawn so no ready handshake is needed.
+            NSString *readyPath = [docsPath stringByAppendingPathComponent:@"terminus.root.ready"];
+            NSString *goPath = [docsPath stringByAppendingPathComponent:@"terminus.root.go"];
+            NSString *pidPath = [docsPath stringByAppendingPathComponent:@"terminus.root.pid"];
+            NSFileManager *fm = [NSFileManager defaultManager];
+            [fm removeItemAtPath:readyPath error:nil];
+            [fm removeItemAtPath:pidPath error:nil];
+            [[@"go\n" dataUsingEncoding:NSUTF8StringEncoding] writeToFile:goPath atomically:YES];
+            DOTerminusLog(@"stage: launchd root transition (%@)", appPath.lastPathComponent);
+            int launchdResult = gJBTerminusLaunchdRoot(
+                appPath.fileSystemRepresentation,
+                docsPath.fileSystemRepresentation);
+            if (launchdResult == 0) {
+                *errOut = [NSError errorWithDomain:JBErrorDomain code:JBErrorCodeFailedGetRoot
+                    userInfo:@{NSLocalizedDescriptionKey:
+                        @"Terminus root child started through launchd; the parent keeps the kernel service alive (see terminus.root.log)"}];
+            }
+            else {
+                *errOut = [NSError errorWithDomain:JBErrorDomain code:JBErrorCodeFailedGetRoot
+                    userInfo:@{NSLocalizedDescriptionKey:
+                        [NSString stringWithFormat:@"Terminus launchd root transition failed (%d); see terminus.log", launchdResult]}];
+            }
+            return;
+        }
+
         DOTerminusLog([NSString stringWithFormat:
             @"stage: sandbox probe sbx=%d exec_escape=%d fork=%d exec=%d app_exec=%d",
             terminusSBXEscaped, terminusExecEscaped, terminusForkAllowed,
@@ -2571,6 +2675,20 @@ void *boomerang_server(struct boomerang_info *info)
 
 - (void)finalize
 {
+    if ([self terminusRootChild] && getenv("TERMINUS_LAUNCHD_ROOT")) {
+        DOTerminusLog(@"finalize: launchd mode (single boot, no userspace reboot)");
+        NSString *uicachePath = [NSString stringWithUTF8String:JBROOT_PATH("/usr/bin/uicache")];
+        if (uicachePath.length &&
+            [[NSFileManager defaultManager] fileExistsAtPath:uicachePath]) {
+            int r = exec_cmd_trusted(uicachePath.fileSystemRepresentation, "-a", NULL);
+            DOTerminusLog(@"finalize: uicache -a status %d", r);
+        } else {
+            DOTerminusLog(@"finalize: uicache missing; Sileo registration skipped");
+        }
+        DOTerminusKernelShutdownParent();
+        DOTerminusLog(@"finalize: parent carrier released");
+        return;
+    }
     [[DOUIManager sharedInstance] sendLog:DOLocalizedString(@"Rebooting Userspace") debug:NO];
     if ([self usingTerminusExploit]) {
         // Terminus root child: fork is refused by the sandbox it kept from the

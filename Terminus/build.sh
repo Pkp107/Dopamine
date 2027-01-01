@@ -36,6 +36,7 @@ cp "$REPO"/BaseBin/libjailbreak/src/*.h "$BUILD/include/libjailbreak/"
 
 OBJC_SRCS=(
   Exploit/Terminus.m
+  Exploit/TerminusRemote.m
   sources/krw/krw.m
   sources/krw/krw_api.m
   sources/krw/krw_private.m

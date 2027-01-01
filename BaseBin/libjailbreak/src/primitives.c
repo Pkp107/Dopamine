@@ -19,6 +19,8 @@ jb_terminus_write_safe_t gJBTerminusWriteIsSafe = NULL;
 jb_terminus_direct_kwrite_t gJBTerminusDirectKwrite = NULL;
 jb_terminus_direct_safe_t gJBTerminusWriteIsSafeDirect = NULL;
 jb_terminus_log_t gJBTerminusLogLine = NULL;
+jb_terminus_launchd_root_t gJBTerminusLaunchdRoot = NULL;
+jb_terminus_trust_file_t gJBTerminusTrustFile = NULL;
 int gJBTerminusTraceWrites = 0;
 
 static void JBWriteTrace(uint64_t kaddr, size_t size, int result)
