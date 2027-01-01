@@ -2488,6 +2488,35 @@ void *boomerang_server(struct boomerang_info *info)
 {
     [[DOUIManager sharedInstance] sendLog:DOLocalizedString(@"Rebooting Userspace") debug:NO];
     if ([self usingTerminusExploit]) {
+        // Terminus root child: fork is refused by the sandbox it kept from the
+        // app, so the only way to run uicache (LaunchServices registration of
+        // /var/jb/Applications/Sileo.app) is the in-place SETEXEC transition.
+        // It needs the carrier alive, so it runs before the shutdown below; a
+        // successful SETEXEC replaces this process and never returns.
+        if ([self terminusRootChild] && gJBTerminusSetExecSpawn) {
+            const char *uicache = JBROOT_PATH("/usr/bin/uicache");
+            if (uicache && [[NSFileManager defaultManager]
+                    fileExistsAtPath:[NSString stringWithUTF8String:uicache]]) {
+                DOTerminusLog([NSString stringWithFormat:
+                    @"finalize: SETEXEC uicache -a (%s)", uicache]);
+                char *uicacheArgv[] = { (char *)uicache, (char *)"-a", NULL };
+                char *uicacheEnvp[] = {
+                    (char *)"HOME=/var/root",
+                    (char *)"PATH=/var/jb/usr/bin:/var/jb/bin:/usr/bin:/bin",
+                    NULL
+                };
+                int uicacheResult = gJBTerminusSetExecSpawn(uicache,
+                    uicacheArgv, uicacheEnvp);
+                DOTerminusLog([NSString stringWithFormat:
+                    @"finalize: SETEXEC uicache returned %d", uicacheResult]);
+                int (*reinitFn)(void) = (int (*)(void))dlsym(RTLD_DEFAULT, "terminus_krw_reinit");
+                int reinitStatus = reinitFn ? reinitFn() : -999;
+                DOTerminusLog([NSString stringWithFormat:
+                    @"finalize: krw reinit after failed uicache exec=%d", reinitStatus]);
+            } else {
+                DOTerminusLog(@"finalize: uicache not present; skipping SETEXEC");
+            }
+        }
         // Restore the carrier's kernel queue before the app dies.
         // NOTE: handing primitives to launchd after a userspace reboot is not
         // implemented yet on Terminus; this keeps the reboot panic-free.
