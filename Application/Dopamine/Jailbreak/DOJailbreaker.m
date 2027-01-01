@@ -2149,13 +2149,11 @@ void *boomerang_server(struct boomerang_info *info)
         if (gJBTerminusLaunchdRoot) {
             NSString *appPath = [NSBundle mainBundle].executablePath;
             NSString *docsPath = DOTerminusDocsPath();
-            NSString *bundlePath = [NSBundle mainBundle].bundlePath;
-            NSString *tcPath = [bundlePath stringByAppendingPathComponent:@"basebin.tc"];
-            if (gJBTerminusTrustFile &&
-                [[NSFileManager defaultManager] fileExistsAtPath:tcPath]) {
-                int tr = gJBTerminusTrustFile(tcPath.fileSystemRepresentation);
-                DOTerminusLog(@"stage: parent basebin trustcache upload -> %d", tr);
-            }
+            // No trustcache upload here: on this kernel the trust-cache list
+            // sits in monitor-protected memory, and inserting into it before
+            // the spawn took the device down in the previous run
+            // (Unexpected fault in kernel physical aperture). The root child
+            // asks the kernel service only after it is running.
             // The root child waits for a go marker before starting its flow;
             // the parent stays alive here (kernel service thread) and writes it
             // before the spawn so no ready handshake is needed.
