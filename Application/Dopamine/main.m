@@ -33,11 +33,10 @@
 static NSString *gTerminusRootChildLogPath = nil;
 
 extern void TerminusDebugServerStart(NSString *logPath);
-// libjailbreak logger hook and the Terminus.framework log function. The
-// launchd-spawned root child never runs exploit_init, so it wires the hook
-// itself to get DOJailbreaker's DOTerminusLog lines into terminus.root.log.
+// libjailbreak logger hook: the launchd-spawned root child never runs
+// exploit_init, so it wires the hook itself to get DOJailbreaker's
+// DOTerminusLog lines into terminus.root.log.
 extern void (*gJBTerminusLogLine)(const char *line);
-extern void terminus_log_line(const char *line);
 
 // Raw, Foundation-free breadcrumb for the SETEXEC root transition. Nothing in
 // the parent or the exec'd image logs between the last image_params write and
@@ -200,6 +199,14 @@ static void TerminusRootChildAppendLog(NSString *line)
         [handle closeFile];
     } @catch (__unused NSException *exception) {
     }
+}
+
+// Adapter for libjailbreak's gJBTerminusLogLine hook (C string -> root log).
+static void TerminusRootChildFrameworkLog(const char *line)
+{
+    if (!line) return;
+    NSString *text = [NSString stringWithUTF8String:line];
+    if (text.length) TerminusRootChildAppendLog(text);
 }
 
 static void TerminusRootChildExceptionHandler(NSException *exception)
@@ -537,7 +544,7 @@ int main(int argc, char * argv[]) {
             ? [NSString stringWithUTF8String:docsEnv]
             : [[[[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject] path];
         gTerminusRootChildLogPath = [documentsDirectory stringByAppendingPathComponent:@"terminus.root.log"];
-        if (!gJBTerminusLogLine) gJBTerminusLogLine = terminus_log_line;
+        if (!gJBTerminusLogLine) gJBTerminusLogLine = TerminusRootChildFrameworkLog;
         {
             NSString *pidPath = [documentsDirectory stringByAppendingPathComponent:@"terminus.root.pid"];
             [[NSString stringWithFormat:@"%d\n", getpid()] writeToFile:pidPath atomically:YES
